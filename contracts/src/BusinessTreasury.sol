@@ -10,6 +10,10 @@ import {PoolId} from "v4-core/types/PoolId.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {IUniswapV4Adapter} from "./interfaces/IUniswapV4Adapter.sol";
 
+interface IAssetRegistry {
+    function isSupportedAsset(address asset) external view returns (bool);
+}
+
 /// @title BusinessTreasury
 /// @notice One vault per business. Holds USDC, OpenUSD and native ETH (address(0)).
 ///         GOLDEN RULE: every state-changing function is `onlyGov` — the business's Bloxchain
@@ -150,6 +154,7 @@ contract BusinessTreasury is Initializable, ReentrancyGuardTransient {
     error EthSendFailed();
     error BadSwapOutput();
     error BadConfig();
+    error UnsupportedAsset(address token);
 
     // ------------------------------------------------------------------ modifiers
 
@@ -434,7 +439,9 @@ contract BusinessTreasury is Initializable, ReentrancyGuardTransient {
         return Currency.unwrap(zeroForOne ? key.currency1 : key.currency0);
     }
 
+    /// @dev Only assets on the factory's fixed list (USDC, OpenUSD, ETH) can ever get a policy.
     function _setTokenPolicy(address token, TokenPolicy calldata p) internal {
+        if (!IAssetRegistry(factory).isSupportedAsset(token)) revert UnsupportedAsset(token);
         _tokenPolicy[token] = p;
         emit TokenPolicySet(token, p);
     }

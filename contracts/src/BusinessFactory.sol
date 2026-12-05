@@ -11,17 +11,36 @@ import {BusinessTreasury} from "./BusinessTreasury.sol";
 contract BusinessFactory {
     address public immutable implementation;
 
+    /// @notice The only assets any vault from this factory may ever enable (spec §4.2:
+    ///         USDC, OpenUSD, native ETH = address(0)). Fixed at deploy; there is no setter.
+    address[] internal _supportedAssets;
+    mapping(address asset => bool) public isSupportedAsset;
+
     mapping(bytes32 businessId => address) public treasuryOf;
     mapping(address gov => address) public vaultOfGov;
     mapping(address vault => bool) public isVault;
 
     event BusinessCreated(bytes32 indexed businessId, address indexed gov, address vault);
+    event SupportedAsset(address indexed asset);
 
     error AlreadyExists();
     error BadBusinessId();
+    error BadAssetList();
 
-    constructor(address implementation_) {
+    constructor(address implementation_, address[] memory supportedAssets_) {
+        if (supportedAssets_.length == 0) revert BadAssetList();
         implementation = implementation_;
+        for (uint256 i; i < supportedAssets_.length; ++i) {
+            address a = supportedAssets_[i];
+            if (isSupportedAsset[a]) revert BadAssetList(); // no duplicates
+            isSupportedAsset[a] = true;
+            _supportedAssets.push(a);
+            emit SupportedAsset(a);
+        }
+    }
+
+    function supportedAssets() external view returns (address[] memory) {
+        return _supportedAssets;
     }
 
     /// @notice The vault address a governance account will get. Known before it exists, so it can be
