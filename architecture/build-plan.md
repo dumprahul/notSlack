@@ -236,8 +236,17 @@ Design (`services/orchestrator`):
 - **Idempotency:** `idempotencyKey` maps to the vault request id. Auto-pay defaults it to the invoice, so a retried agent call finds the existing request instead of paying twice.
 - **Onboarding:** steps 3–9 are now a single resumable `onboardBusiness()` in blox (P7 portal will call it).
 
+**Spec review (2026-12-05).** The P6 code was checked against `notSlack Spec v2.docx` (§2, §6.3–6.4, §7, §8.1, §10, §13.3). Five gaps were found and fixed:
+- **Veto scope:** VETOER can now veto every delay-only request (payLarge, setters, unpause), as §8.1 requires. Before, only payLarge was vetoable.
+- **Risk Agent:** its `veto` and `pause` are now on the agent API (§13.3). Role checks still refuse an agent without VETOER or GUARDIAN.
+- **Supplier names:** agents must name a supplier and are refused if they pass an address (§6.4, §13.3).
+- **Auto-pay eligibility:** auto-pay only goes to suppliers marked auto-pay eligible (§6.4, §10.4). This is checked before signing, on top of the vault's monthly cap.
+- **Views:** the overview now gives what `get_policy` and `list_suppliers` need: every cap, what's left today in each budget, and each auto-pay supplier's remaining monthly allowance.
+
+The extended gate passed 30/30 on `p6-live-7`. New checks: Risk Agent vetoes a pending `setSwapParams` and pauses the vault; Meera can also pause; Invoice Bot is refused veto, pause and addresses.
+
 Findings:
-- **ETH pools drift from the oracle.** Both ETH pools read 374 bps under the ETH/USD feed. The pre-flight refused staff ETH swaps with `BelowOracleFloor`, which is correct: no value lost, no approver click wasted. `contracts/script/Rebalance.s.sol` fixed it (about 4 USDC + 5 OpenUSD). Run it before demos. The P10 demo checklist should include it, or a cron.
+- **ETH pools drift from the oracle.** Both ETH pools read 374 bps under the ETH/USD feed. The pre-flight refused staff ETH swaps with `BelowOracleFloor`, which is correct: no value lost, no approver click wasted. `contracts/script/Rebalance.s.sol` fixed it (about 4 USDC + 5 OpenUSD). Run it before demos. The drift came back within 30 minutes: ETH/USDC was −47 bps against a 50 bps floor, with the live Chainlink feed moving and the thin pools not following. The P10 demo needs a cron rebalance (threshold 30 bps) or a rebalance right before each ETH swap.
 - **A pause blocks the rest of a gate run on that vault until tomorrow's unpause.** The gate runs pause last and takes `P6_INDEX` so a rerun uses a fresh business.
 
 ---

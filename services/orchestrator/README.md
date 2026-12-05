@@ -9,12 +9,12 @@ actor → business + principal (active, role) → token/amount/supplier → vaul
 | Who | Asks for | Vault function | Path |
 |---|---|---|---|
 | Staff (REQUESTER) | payment ≤ fastCap | `pay` | FAST_APPROVER one click (`approve` / `reject`) |
-| Staff | payment > fastCap | `payLarge` | veto window = the account time lock (`veto`), then owner `releaseTx` |
+| Staff | payment > fastCap | `payLarge` | veto window = the account time lock (`veto` by any VETOER, Risk Agent included), then owner `releaseTx` |
 | Agent (AI_AGENT) | payment | `agentPay` | FAST_APPROVER one click |
 | Agent | auto-pay an invoice | `agentAutoPay` | one signature, no human |
 | Staff / agent | swap | `swap` / `agentSwap` | one click / one signature |
-| Guardian | pause | `pause` | one signature |
-| Owner (passkey) | setters, unpause | `set*`, `unpause` | `ownerRequest` → unsigned tx → `trackOwnerTx`, time lock, `releaseTx` |
+| Guardian (Meera, Risk Agent) | pause | `pause` | one signature |
+| Owner (passkey) | setters, unpause | `set*`, `unpause` | `ownerRequest` → unsigned tx → `trackOwnerTx`, time lock (vetoable), `releaseTx` |
 | Owner (passkey) | change the time lock | Bloxchain `TIMELOCK_UPDATE` | `timeLockChange` → digest to sign → `timeLockSubmit` → Relayer; instant |
 
 **Time lock.** Each business picks its own at onboarding (`onboardBusiness({ timeLockSec })`, 1 to 90 days, default 24h). It is a single delay for the whole account: every delayed path (payLarge, setters, unpause, ownership transfer) uses it.
@@ -25,7 +25,7 @@ actor → business + principal (active, role) → token/amount/supplier → vaul
 
 **HTTP.** `POST /v1/<action>`:
 - Slack app and portal: HMAC header `x-notslack-auth`, body `{ actor, ...input }`.
-- Agents: `authorization: Bearer <apiKey>`. They can only call `requestPayment`, `autoPay`, `swap` and `overview`.
+- Agents: `authorization: Bearer <apiKey>`. They can only call the spec §13.3 tools: `requestPayment`, `autoPay`, `swap`, `overview`, plus `veto` and `pause` (which need the VETOER and GUARDIAN roles, so in practice only the Risk Agent). Agents name suppliers and never pass an address. Auto-pay only goes to auto-pay-eligible suppliers.
 
 **Env.** `ORCHESTRATOR_PORT`, `ORCHESTRATOR_SHARED_SECRET`, `RPC_URL`, `DATABASE_URL`, `REDIS_URL`.
 
