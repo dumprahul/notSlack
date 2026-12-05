@@ -14,8 +14,8 @@ import boltPkg from "@slack/bolt";
 const { App } = boltPkg;
 
 import { runAgent, approveAction, rejectAction } from "./agent/graph.js";
-import { createPayment, createSwap, quoteSwap } from "./backend/treasury.js";
-import { renderPaymentCard, renderSwapCard } from "./card/render.js";
+import { createPayment, createSwap, quoteSwap, fmtAmount } from "./backend/treasury.js";
+import { renderPaymentCard } from "./card/render.js";
 import { buildSwapModal, readSwapSubmission } from "./modal/swap-modal.js";
 import { richText, line, bullets, txt, emoji } from "./ui/rich.js";
 
@@ -63,14 +63,15 @@ async function handleUserText(
       txt(`${b.amount.toLocaleString()} ${b.token}`, { bold: true }),
       txt(` on ${b.chain}`),
     ]);
+    const chains = new Set(result.balances.map((b) => b.chain)).size;
     await say({
       thread_ts: threadTs,
       text: "Treasury balances",
       blocks: [
-        richText([
-          line([emoji("moneybag"), txt(" Treasury balances", { bold: true })]),
-          bullets(items),
-        ]),
+        { type: "header", text: { type: "plain_text", text: "💰 Treasury balances", emoji: true } },
+        { type: "context", elements: [{ type: "mrkdwn", text: `Across *${chains}* chains · updated just now` }] },
+        { type: "divider" },
+        richText([bullets(items)]),
       ],
     });
     return;
@@ -91,10 +92,10 @@ async function handleUserText(
       thread_ts: threadTs,
       text: "Pending transactions",
       blocks: [
-        richText([
-          line([emoji("hourglass_flowing_sand"), txt(" Pending — awaiting approval", { bold: true })]),
-          bullets(items),
-        ]),
+        { type: "header", text: { type: "plain_text", text: "⏳ Pending", emoji: true } },
+        { type: "context", elements: [{ type: "mrkdwn", text: `*${result.txs.length}* awaiting approval` }] },
+        { type: "divider" },
+        richText([bullets(items)]),
       ],
     });
     return;
@@ -117,10 +118,10 @@ async function handleUserText(
       thread_ts: threadTs,
       text: "Transaction history",
       blocks: [
-        richText([
-          line([emoji("scroll"), txt(" Transaction history", { bold: true })]),
-          bullets(items),
-        ]),
+        { type: "header", text: { type: "plain_text", text: "📜 Transaction history", emoji: true } },
+        { type: "context", elements: [{ type: "mrkdwn", text: `${result.txs.length} past transaction${result.txs.length === 1 ? "" : "s"}` }] },
+        { type: "divider" },
+        richText([bullets(items)]),
       ],
     });
     return;
@@ -202,19 +203,19 @@ async function handleUserText(
   // rides along in the button's value.
   if (result.type === "needs_swap") {
     const { fromToken, toToken, amount } = result.args;
+    // bare "swap" has no amount yet — don't show "~0", just name the pair.
+    const sellLine =
+      amount > 0
+        ? [txt("Sell "), txt(`~${amount} ${fromToken}`, { bold: true }), txt("  →  Buy "), txt(toToken, { bold: true })]
+        : [txt("Swap "), txt(fromToken, { bold: true }), txt("  →  "), txt(toToken, { bold: true }), txt("  (enter amount next)", { italic: true })];
     await say({
       thread_ts: threadTs,
       text: "Ready to swap",
       blocks: [
-        richText([
-          line([emoji("arrows_counterclockwise"), txt(" Swap", { bold: true }), txt(" — review the details before it runs.")]),
-          line([
-            txt("Sell "),
-            txt(`~${amount} ${fromToken}`, { bold: true }),
-            txt("  →  Buy "),
-            txt(toToken, { bold: true }),
-          ]),
-        ]),
+        { type: "header", text: { type: "plain_text", text: "🔄 Swap request", emoji: true } },
+        { type: "context", elements: [{ type: "mrkdwn", text: "Review the details, then approve to run" }] },
+        { type: "divider" },
+        richText([line(sellLine)]),
         {
           type: "actions",
           elements: [
@@ -235,8 +236,8 @@ async function handleUserText(
   return undefined;
 }
 
-// Post the Uniswap-styled swap card + Approve/Cancel. Called AFTER the modal is
-// submitted (we now have confirmed from/to/amount).
+// Post the swap confirmation (rich_text card) + Approve/Cancel. Called AFTER the
+// modal is submitted (we now have confirmed from/to/amount).
 async function postSwapCard(
   client: any,
   channelId: string,
@@ -246,27 +247,26 @@ async function postSwapCard(
   const { fromToken, toToken, amount } = args;
   const quote = quoteSwap(fromToken, toToken, amount);
   const tx = await createSwap(args);
+  const rate = fmtAmount(quote / (amount || 1));
 
-  // 1) render + upload the swap card (posts as its own file message)
-  try {
-    const png = await renderSwapCard({ fromToken, toToken, amount, quote, txId: tx.id });
-    await client.filesUploadV2({
-      channel_id: channelId,
-      thread_ts: threadTs,
-      filename: `swap-${tx.id}.png`,
-      file: png,
-    });
-    await new Promise((r) => setTimeout(r, 1500)); // let the image land first
-  } catch (err) {
-    console.error("swap card render/upload failed, buttons only:", err);
-  }
-
-  // 2) Approve/Cancel buttons below the card
   await client.chat.postMessage({
     channel: channelId,
     thread_ts: threadTs,
-    text: `Swap ${amount} ${fromToken} → ~${quote.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${toToken}`,
+    text: `Swap ${fmtAmount(amount)} ${fromToken} → ~${fmtAmount(quote)} ${toToken}`,
     blocks: [
+      { type: "header", text: { type: "plain_text", text: "🔄 Swap request", emoji: true } },
+      {
+        type: "context",
+        elements: [{ type: "mrkdwn", text: `⛽ Gas sponsored · est. ~2s · mock quote \`${tx.id}\`` }],
+      },
+      { type: "divider" },
+      richText([
+        bullets([
+          [txt("Sell   "), txt(`${fmtAmount(amount)} ${fromToken}`, { bold: true })],
+          [txt("Buy    "), txt(`~${fmtAmount(quote)} ${toToken}`, { bold: true })],
+        ]),
+        line([txt("Rate   ", { italic: true }), txt(`1 ${fromToken} ≈ ${rate} ${toToken}`, { code: true })]),
+      ]),
       {
         type: "actions",
         elements: [
@@ -280,7 +280,7 @@ async function postSwapCard(
               title: { type: "plain_text", text: "Confirm swap" },
               text: {
                 type: "mrkdwn",
-                text: `Swap *${amount} ${fromToken}* for ~*${quote.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${toToken}*?`,
+                text: `Swap *${fmtAmount(amount)} ${fromToken}* for ~*${fmtAmount(quote)} ${toToken}*?`,
               },
               confirm: { type: "plain_text", text: "Approve" },
               deny: { type: "plain_text", text: "Cancel" },
@@ -321,7 +321,9 @@ async function resolveName(client: any, recipient: string): Promise<string> {
 app.event("app_mention", async ({ event, say, client }) => {
   const text = event.text ?? "";
   console.log("📣 mention:", text);
-  await handleUserText(text, say, client, event.channel, event.ts);
+  // Reply inline in the channel (no thread). Pass event.ts as the 5th arg later
+  // if/when a specific response should be threaded.
+  await handleUserText(text, say, client, event.channel);
 });
 
 // ---------------------------------------------------------------------------
