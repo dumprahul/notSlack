@@ -1,6 +1,6 @@
 // Pure routing rules (spec §10): which vault function a request becomes, which pool a swap uses,
 // how long a request stays valid. No I/O here so every rule is unit-tested.
-import { POOLS, TOKENS, type PoolKey, type TokenSymbol } from "@notslack/blox";
+import { PATH, POOLS, TOKENS, VAULT_FNS, type PoolKey, type TokenSymbol } from "@notslack/blox";
 import { Rejected } from "./errors.ts";
 
 export type ActorKind = "member" | "agent";
@@ -56,6 +56,7 @@ export const ROLE_FOR = {
   pause: { member: "GUARDIAN" },
 } as const;
 
-/** Signed-path functions get approve/reject; payLarge gets veto (DELAY_ONLY); one-sig ops have neither. */
+/** Signed-path functions get approve/reject; delay-only ones get veto; one-sig ops have neither. */
 export const APPROVABLE = new Set(["pay", "agentPay", "swap"]);
-export const VETOABLE = new Set(["payLarge"]);
+/** Spec §8.1: VETOER cancels any delay-only request — payLarge, every setter, unpause (mirrors the on-chain role). */
+export const VETOABLE = new Set<string>(VAULT_FNS.filter((fn) => PATH[fn] === "DELAY_ONLY"));

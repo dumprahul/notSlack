@@ -53,3 +53,10 @@ test("payLarge outlives whatever time lock the account has; other deadlines are 
   assert.equal(deadlineSec("pay", 30n * 86_400n), 86_400n);
   assert.throws(() => deadlineSec("unknownFn", 86_400n));
 });
+
+test("veto covers every delay-only function, approve every signed one (spec §8.1)", async () => {
+  const { VETOABLE, APPROVABLE } = await import("../src/index.ts");
+  for (const fn of ["payLarge", "setTokenPolicy", "setRecipient", "setAutoPay", "setPool", "setAdapter", "setSwapParams", "unpause"]) assert.ok(VETOABLE.has(fn), fn);
+  for (const fn of ["pay", "agentPay", "swap", "agentSwap", "agentAutoPay", "pause"]) assert.ok(!VETOABLE.has(fn), fn);
+  assert.deepEqual([...APPROVABLE].sort(), ["agentPay", "pay", "swap"]);
+});
