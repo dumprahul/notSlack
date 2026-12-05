@@ -12,7 +12,7 @@
 
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
-import { getBalances, createPayment } from "../backend/treasury.js";
+import { getBalances, getPending, getHistory, createPayment } from "../backend/treasury.js";
 
 // ---- READ tool ------------------------------------------------------------
 export const getBalancesTool = tool(
@@ -26,6 +26,34 @@ export const getBalancesTool = tool(
     description:
       "Get the current treasury token balances. Use when the user asks about balances, funds, how much they have, or treasury status.",
     schema: z.object({}), // no arguments
+  }
+);
+
+// ---- READ tool: pending transactions --------------------------------------
+export const getPendingTool = tool(
+  async () => {
+    const pending = await getPending();
+    return JSON.stringify(pending);
+  },
+  {
+    name: "get_pending",
+    description:
+      "Get transactions still awaiting approval. Use when the user asks what's pending, waiting, needs approval, or in the queue.",
+    schema: z.object({}),
+  }
+);
+
+// ---- READ tool: transaction history ---------------------------------------
+export const getHistoryTool = tool(
+  async () => {
+    const history = await getHistory();
+    return JSON.stringify(history);
+  },
+  {
+    name: "get_history",
+    description:
+      "Get past (executed or rejected) transactions. Use when the user asks for history, past payments/swaps, recent activity, or what happened.",
+    schema: z.object({}),
   }
 );
 
@@ -51,4 +79,4 @@ export const createPaymentTool = tool(
   }
 );
 
-export const allTools = [getBalancesTool, createPaymentTool];
+export const allTools = [getBalancesTool, getPendingTool, getHistoryTool, createPaymentTool];

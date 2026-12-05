@@ -38,6 +38,22 @@ function decide(text: string): AIMessage {
     });
   }
 
+  // --- intent: pending (a READ) ---
+  if (/pending|waiting|queue|awaiting|to approve|need.*approv/.test(lower)) {
+    return new AIMessage({
+      content: "",
+      tool_calls: [{ name: "get_pending", args: {}, id: "call_pending_1" }],
+    });
+  }
+
+  // --- intent: history (a READ) ---
+  if (/history|past|recent|activity|what happened|log/.test(lower)) {
+    return new AIMessage({
+      content: "",
+      tool_calls: [{ name: "get_history", args: {}, id: "call_history_1" }],
+    });
+  }
+
   // --- intent: pay/send (an ACTION) ---
   // e.g. "pay <@U123> 500 usdc"  or  "send 500 USDC to alice"
   if (/\bpay\b|\bsend\b|\btransfer\b/.test(lower)) {

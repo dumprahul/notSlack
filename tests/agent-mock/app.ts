@@ -73,6 +73,51 @@ async function handleUserText(
     return;
   }
 
+  // --- READ: show pending transactions ---
+  if (result.type === "pending") {
+    if (result.txs.length === 0) {
+      await say({ thread_ts: threadTs, text: "Nothing is pending — the queue is clear. ✅" });
+      return;
+    }
+    const lines = result.txs
+      .map((t) => `• ${t.kind === "swap" ? "🔄" : "💸"} *${t.summary}*  \`${t.id}\``)
+      .join("\n");
+    await say({
+      thread_ts: threadTs,
+      text: "Pending transactions",
+      blocks: [
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: `*⏳ Pending — awaiting approval*\n${lines}` },
+        },
+      ],
+    });
+    return;
+  }
+
+  // --- READ: show transaction history ---
+  if (result.type === "history") {
+    if (result.txs.length === 0) {
+      await say({ thread_ts: threadTs, text: "No past transactions yet." });
+      return;
+    }
+    const icon = (s: string) => (s === "executed" ? "✅" : s === "rejected" ? "❌" : "⏳");
+    const lines = result.txs
+      .map((t) => `• ${icon(t.status)} *${t.summary}*  _${t.createdAt}_`)
+      .join("\n");
+    await say({
+      thread_ts: threadTs,
+      text: "Transaction history",
+      blocks: [
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: `*📜 Transaction history*\n${lines}` },
+        },
+      ],
+    });
+    return;
+  }
+
   // --- ACTION: premium card IMAGE (uploaded), then a buttons message ---
   if (result.type === "needs_approval") {
     const tx = await createPayment(result.args);

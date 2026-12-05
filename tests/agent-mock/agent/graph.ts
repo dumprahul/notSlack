@@ -14,12 +14,14 @@
 
 import { HumanMessage } from "@langchain/core/messages";
 import { mockModel } from "./mock-model.js";
-import { getBalances, approvePayment, rejectPayment } from "../backend/treasury.js";
+import { getBalances, getPending, getHistory, approvePayment, rejectPayment } from "../backend/treasury.js";
 
 // What the agent hands back to app.ts. app.ts turns this into Slack blocks.
 export type AgentResult =
   | { type: "text"; text: string }
   | { type: "balances"; balances: Awaited<ReturnType<typeof getBalances>> }
+  | { type: "pending"; txs: Awaited<ReturnType<typeof getPending>> }
+  | { type: "history"; txs: Awaited<ReturnType<typeof getHistory>> }
   | {
       type: "needs_approval";
       action: "create_payment";
@@ -45,6 +47,16 @@ export async function runAgent(userText: string): Promise<AgentResult> {
   if (toolCall.name === "get_balances") {
     const balances = await getBalances();
     return { type: "balances", balances };
+  }
+
+  if (toolCall.name === "get_pending") {
+    const txs = await getPending();
+    return { type: "pending", txs };
+  }
+
+  if (toolCall.name === "get_history") {
+    const txs = await getHistory();
+    return { type: "history", txs };
   }
 
   // 2c. ACTION tool -> DO NOT execute. Return a "needs approval" result.
