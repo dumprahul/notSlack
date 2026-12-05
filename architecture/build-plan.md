@@ -17,7 +17,7 @@ Tick boxes as work lands. Each phase has an **exit gate**. Don't start a phase u
 | P2 | Smart contracts + Foundry tests | P0 (P1 for integration tests) | ✅ (fork test → P3) |
 | P3 | Deploy + seed Uniswap v4 pools | P2 | ✅ deployed + seeded (verify pending) |
 | P4 | `@notslack/blox` integration library | P1, P3 | ✅ live exit gate passed (readBack 69/69) |
-| P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ⬜ |
+| P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ✅ exit gate passed (Privy backend pending) |
 | P6 | Orchestrator + core flows (§10) | P5 | ⬜ |
 | P7 | Portal onboarding (steps 1–9) | P4, P5 | ⬜ |
 | P8 | Slack app (production version of agent-mock) | P6 | ⬜ |
@@ -190,16 +190,20 @@ Wraps the SDK (spec §12). Pure functions + viem clients; no business logic. Cod
 
 ---
 
-## P5 · Backend core (`services/*`, `packages/db`)
+## P5 · Backend core (`services/*`, `packages/db`) ✅
 
-- [ ] **DB schema** (spec §13.4): `business`, `token_policy`, `member`, `agent`, `request`, `approval`, `execution`, `audit_event`. The DB is a cache; the chain is the truth.
-- [ ] **Identity:** Slack user ↔ wallet ↔ roles ↔ business
-- [ ] **Signer Service** (isolated process): Privy authorization keys (KMS in prod, env locally); signs **only fixed intent types**; Privy policies restrict signing to `0xGov`
-- [ ] **Relayer:** BullMQ queue **per signer nonce**; submit, retry, gas drip; handle expired signatures blocking later ones (re-sign flow)
-- [ ] **Indexer:** watch `TransactionEvent` + vault events; decode inner status; update `request`/`execution`; emit Slack update jobs
-- [ ] Audit log for every action
+- [x] **DB schema** (spec §13.4) in `packages/db`: `business`, `token_policy`, `member`, `agent`, `request`, `approval`, `execution`, `audit_event` + `indexer_cursor`; SQL migrations; typed queries. Terminal statuses can't be downgraded.
+- [x] **Identity:** Slack user / agent API key ↔ wallet (signer ref) ↔ roles ↔ business (`principalBySlack`, `agentByApiKey`, `principalsWithRole`, revoke)
+- [x] **Signer Service** (`services/signer`): HMAC-authenticated HTTP; signs **only typed intents** (approve, cancel, one-sig agentSwap/agentAutoPay/pause, on-chain request for pay/payLarge/agentPay/swap) and rebuilds every call itself; gov/vault come from our DB; role + active checks; every signature audited (hash only)
+- [ ] **Privy backend:** `privy:` signer refs fail loudly until we have a Privy app + authorization keys (KMS). Local env keys behind `SIGNER_ALLOW_LOCAL_KEYS` for dev.
+- [x] **Relayer** (`services/relayer`): BullMQ, jobId per request+step (no double submit), per-signer mutex (nonces never interleave), 3 attempts with backoff = re-sign with fresh nonce/deadline, gas drip to requesters, explicit outer gas
+- [x] **Indexer** (`services/indexer`): polls `TransactionEvent` per account (200-block chunks: our RPC's getLogs cap), **sole writer of COMPLETED/FAILED/CANCELLED**, decodes vault errors, matches one-sig records by broadcast hash, idempotent, emits Slack update jobs
+- [x] Audit log for every step (orchestrator stub, signer, relayer, indexer)
+- [x] Tests: db 1, shared 2, signer 4, relayer 2, indexer 1 (replays real Base Sepolia logs)
 
-**Exit gate:** a scripted `pay` request goes Orchestrator stub → Signer → Relayer → chain → Indexer marks `COMPLETED`, and a forced cap breach is marked `FAILED` with the vault reason.
+**Exit gate ✅ (5 Dec 2026):** `services/e2e/p5-gate.ts` ran Signer + Relayer + Indexer against the P4 live account: pay 1 OpenUSD → txId 10 **COMPLETED**; pay 6 OpenUSD → txId 11 **FAILED (AboveFastCap)**, both marked by the Indexer, in 18 s.
+
+**Open:** Privy server wallets (needs the Privy app); KMS for the relayer key; Redis lock if the relayer is scaled past one process.
 
 ---
 
