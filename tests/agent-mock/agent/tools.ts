@@ -12,7 +12,7 @@
 
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
-import { getBalances, getPending, getHistory, createPayment } from "../backend/treasury.js";
+import { getBalances, getPending, getHistory, createPayment, createSwap } from "../backend/treasury.js";
 
 // ---- READ tool ------------------------------------------------------------
 export const getBalancesTool = tool(
@@ -79,4 +79,22 @@ export const createPaymentTool = tool(
   }
 );
 
-export const allTools = [getBalancesTool, getPendingTool, getHistoryTool, createPaymentTool];
+// ---- ACTION tool: swap ----------------------------------------------------
+export const createSwapTool = tool(
+  async ({ fromToken, toToken, amount }) => {
+    const tx = await createSwap({ fromToken, toToken, amount });
+    return JSON.stringify(tx);
+  },
+  {
+    name: "create_swap",
+    description:
+      "Create a token swap request (trade one token for another via Uniswap). Use when the user wants to swap, trade, convert, or exchange one token for another. This only CREATES a pending request; it must be approved before it executes.",
+    schema: z.object({
+      fromToken: z.string().describe("The token to sell, e.g. ETH."),
+      toToken: z.string().describe("The token to buy, e.g. USDC."),
+      amount: z.number().describe("How much of fromToken to swap, e.g. 1."),
+    }),
+  }
+);
+
+export const allTools = [getBalancesTool, getPendingTool, getHistoryTool, createPaymentTool, createSwapTool];

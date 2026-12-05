@@ -14,7 +14,7 @@
 
 import { HumanMessage } from "@langchain/core/messages";
 import { mockModel } from "./mock-model.js";
-import { getBalances, getPending, getHistory, approvePayment, rejectPayment } from "../backend/treasury.js";
+import { getBalances, getPending, getHistory, quoteSwap, approvePayment, rejectPayment } from "../backend/treasury.js";
 
 // What the agent hands back to app.ts. app.ts turns this into Slack blocks.
 export type AgentResult =
@@ -26,6 +26,13 @@ export type AgentResult =
       type: "needs_approval";
       action: "create_payment";
       args: { recipient: string; amount: number; token: string };
+      preview: string;
+    }
+  | {
+      type: "needs_swap";
+      action: "create_swap";
+      args: { fromToken: string; toToken: string; amount: number };
+      quote: number; // mock estimated output amount
       preview: string;
     };
 
@@ -71,6 +78,26 @@ export async function runAgent(userText: string): Promise<AgentResult> {
       action: "create_payment",
       args,
       preview: `Pay ${args.amount} ${args.token} to ${args.recipient}`,
+    };
+  }
+
+  // 2d. SWAP action -> also pauses for approval. We compute the mock quote here
+  //     so the card/modal can show the estimated output.
+  if (toolCall.name === "create_swap") {
+    const args = toolCall.args as {
+      fromToken: string;
+      toToken: string;
+      amount: number;
+    };
+    const quote = quoteSwap(args.fromToken, args.toToken, args.amount);
+    return {
+      type: "needs_swap",
+      action: "create_swap",
+      args,
+      quote,
+      preview: `Swap ${args.amount} ${args.fromToken} → ~${quote.toLocaleString(undefined, {
+        maximumFractionDigits: 2,
+      })} ${args.toToken}`,
     };
   }
 

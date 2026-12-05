@@ -14,8 +14,10 @@ import boltPkg from "@slack/bolt";
 const { App } = boltPkg;
 
 import { runAgent, approveAction, rejectAction } from "./agent/graph.js";
-import { createPayment } from "./backend/treasury.js";
-import { renderPaymentCard } from "./card/render.js";
+import { createPayment, createSwap, quoteSwap } from "./backend/treasury.js";
+import { renderPaymentCard, renderSwapCard } from "./card/render.js";
+import { buildSwapModal, readSwapSubmission } from "./modal/swap-modal.js";
+import { richText, line, bullets, txt, emoji } from "./ui/rich.js";
 
 const { SLACK_BOT_TOKEN, SLACK_APP_TOKEN } = process.env;
 if (!SLACK_BOT_TOKEN || !SLACK_APP_TOKEN) {
@@ -46,7 +48,7 @@ async function handleUserText(
   client: any,
   channelId: string,
   threadTs?: string
-) {
+): Promise<void> {
   const result = await runAgent(text);
 
   // --- plain text reply ---
@@ -57,17 +59,18 @@ async function handleUserText(
 
   // --- READ: show a balances card ---
   if (result.type === "balances") {
-    const lines = result.balances
-      .map((b) => `• *${b.amount.toLocaleString()} ${b.token}* on ${b.chain}`)
-      .join("\n");
+    const items = result.balances.map((b) => [
+      txt(`${b.amount.toLocaleString()} ${b.token}`, { bold: true }),
+      txt(` on ${b.chain}`),
+    ]);
     await say({
       thread_ts: threadTs,
       text: "Treasury balances",
       blocks: [
-        {
-          type: "section",
-          text: { type: "mrkdwn", text: `*💰 Treasury balances*\n${lines}` },
-        },
+        richText([
+          line([emoji("moneybag"), txt(" Treasury balances", { bold: true })]),
+          bullets(items),
+        ]),
       ],
     });
     return;
@@ -79,17 +82,19 @@ async function handleUserText(
       await say({ thread_ts: threadTs, text: "Nothing is pending — the queue is clear. ✅" });
       return;
     }
-    const lines = result.txs
-      .map((t) => `• ${t.kind === "swap" ? "🔄" : "💸"} *${t.summary}*  \`${t.id}\``)
-      .join("\n");
+    const items = result.txs.map((t) => [
+      emoji(t.kind === "swap" ? "arrows_counterclockwise" : "money_with_wings"),
+      txt(` ${t.summary}  `),
+      txt(t.id, { code: true }),
+    ]);
     await say({
       thread_ts: threadTs,
       text: "Pending transactions",
       blocks: [
-        {
-          type: "section",
-          text: { type: "mrkdwn", text: `*⏳ Pending — awaiting approval*\n${lines}` },
-        },
+        richText([
+          line([emoji("hourglass_flowing_sand"), txt(" Pending — awaiting approval", { bold: true })]),
+          bullets(items),
+        ]),
       ],
     });
     return;
@@ -101,18 +106,21 @@ async function handleUserText(
       await say({ thread_ts: threadTs, text: "No past transactions yet." });
       return;
     }
-    const icon = (s: string) => (s === "executed" ? "✅" : s === "rejected" ? "❌" : "⏳");
-    const lines = result.txs
-      .map((t) => `• ${icon(t.status)} *${t.summary}*  _${t.createdAt}_`)
-      .join("\n");
+    const statusEmoji = (s: string) =>
+      s === "executed" ? "white_check_mark" : s === "rejected" ? "x" : "hourglass_flowing_sand";
+    const items = result.txs.map((t) => [
+      emoji(statusEmoji(t.status)),
+      txt(` ${t.summary}  `),
+      txt(t.createdAt, { italic: true }),
+    ]);
     await say({
       thread_ts: threadTs,
       text: "Transaction history",
       blocks: [
-        {
-          type: "section",
-          text: { type: "mrkdwn", text: `*📜 Transaction history*\n${lines}` },
-        },
+        richText([
+          line([emoji("scroll"), txt(" Transaction history", { bold: true })]),
+          bullets(items),
+        ]),
       ],
     });
     return;
@@ -186,6 +194,109 @@ async function handleUserText(
       ],
     });
   }
+
+  // --- ACTION: swap -> post an "Open swap" button that opens the modal ---
+  // A chat message (app_mention / message.im) is an EVENT, so it has no
+  // trigger_id — and views.open REQUIRES one. A button click IS an interaction
+  // and carries a trigger_id, so we bridge through a button. The parsed pre-fill
+  // rides along in the button's value.
+  if (result.type === "needs_swap") {
+    const { fromToken, toToken, amount } = result.args;
+    await say({
+      thread_ts: threadTs,
+      text: "Ready to swap",
+      blocks: [
+        richText([
+          line([emoji("arrows_counterclockwise"), txt(" Swap", { bold: true }), txt(" — review the details before it runs.")]),
+          line([
+            txt("Sell "),
+            txt(`~${amount} ${fromToken}`, { bold: true }),
+            txt("  →  Buy "),
+            txt(toToken, { bold: true }),
+          ]),
+        ]),
+        {
+          type: "actions",
+          elements: [
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Open swap", emoji: true },
+              style: "primary",
+              action_id: "open_swap_modal",
+              value: JSON.stringify({ fromToken, toToken, amount, channelId, threadTs }),
+            },
+          ],
+        },
+      ],
+    });
+    return undefined;
+  }
+
+  return undefined;
+}
+
+// Post the Uniswap-styled swap card + Approve/Cancel. Called AFTER the modal is
+// submitted (we now have confirmed from/to/amount).
+async function postSwapCard(
+  client: any,
+  channelId: string,
+  threadTs: string | undefined,
+  args: { fromToken: string; toToken: string; amount: number }
+) {
+  const { fromToken, toToken, amount } = args;
+  const quote = quoteSwap(fromToken, toToken, amount);
+  const tx = await createSwap(args);
+
+  // 1) render + upload the swap card (posts as its own file message)
+  try {
+    const png = await renderSwapCard({ fromToken, toToken, amount, quote, txId: tx.id });
+    await client.filesUploadV2({
+      channel_id: channelId,
+      thread_ts: threadTs,
+      filename: `swap-${tx.id}.png`,
+      file: png,
+    });
+    await new Promise((r) => setTimeout(r, 1500)); // let the image land first
+  } catch (err) {
+    console.error("swap card render/upload failed, buttons only:", err);
+  }
+
+  // 2) Approve/Cancel buttons below the card
+  await client.chat.postMessage({
+    channel: channelId,
+    thread_ts: threadTs,
+    text: `Swap ${amount} ${fromToken} → ~${quote.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${toToken}`,
+    blocks: [
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            text: { type: "plain_text", text: "Approve", emoji: true },
+            style: "primary",
+            action_id: "approve_payment",
+            value: tx.id,
+            confirm: {
+              title: { type: "plain_text", text: "Confirm swap" },
+              text: {
+                type: "mrkdwn",
+                text: `Swap *${amount} ${fromToken}* for ~*${quote.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${toToken}*?`,
+              },
+              confirm: { type: "plain_text", text: "Approve" },
+              deny: { type: "plain_text", text: "Cancel" },
+            },
+          },
+          {
+            type: "button",
+            text: { type: "plain_text", text: "Cancel", emoji: true },
+            style: "danger",
+            action_id: "reject_payment",
+            value: tx.id,
+          },
+        ],
+      },
+    ],
+  });
 }
 
 // Resolve a <@U...> mention (or plain string) to a human display name.
@@ -225,6 +336,39 @@ app.message(async ({ message, say, client }) => {
   await handleUserText(text, say, client, m.channel);
 });
 
+// ---------------------------------------------------------------------------
+// "Open swap" button -> NOW we have a trigger_id, so open the modal (pre-filled)
+// ---------------------------------------------------------------------------
+app.action("open_swap_modal", async ({ ack, body, client, action }) => {
+  await ack();
+  const triggerId = (body as any).trigger_id;
+  const prefill = JSON.parse((action as any).value || "{}");
+  try {
+    await client.views.open({
+      trigger_id: triggerId,
+      view: buildSwapModal({
+        fromToken: prefill.fromToken,
+        toToken: prefill.toToken,
+        amount: prefill.amount,
+        channelId: prefill.channelId,
+        threadTs: prefill.threadTs,
+      }),
+    });
+  } catch (err) {
+    console.error("views.open failed:", (err as any)?.data?.error ?? err);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Swap modal submitted -> read values, post the swap card + Approve/Cancel
+// ---------------------------------------------------------------------------
+app.view("swap_submit", async ({ ack, view, client }) => {
+  await ack(); // closes the modal
+  const { fromToken, toToken, amount, channelId, threadTs } = readSwapSubmission(view);
+  console.log("🔄 swap submitted:", amount, fromToken, "→", toToken);
+  await postSwapCard(client, channelId, threadTs, { fromToken, toToken, amount });
+});
+
 
 // ---------------------------------------------------------------------------
 // Approve button -> resume the action (mock "execute")
@@ -240,18 +384,16 @@ app.action("approve_payment", async ({ ack, body, client }) => {
   await client.chat.update({
     channel,
     ts,
-    text: "Payment executed",
-    blocks: [
-      {
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: tx
-            ? `✅ *Executed (mock)*\n${tx.summary}\n_This is where the real Uniswap swap would fire._`
-            : "⚠️ Could not find that request.",
-        },
-      },
-    ],
+    text: tx ? `Executed (mock): ${tx.summary}` : "Could not find that request.",
+    blocks: tx
+      ? [
+          richText([
+            line([emoji("white_check_mark"), txt(" Executed ", { bold: true }), txt("(mock)")]),
+            line([txt(tx.summary, { bold: true })]),
+            line([txt("This is where the real Uniswap swap would fire.", { italic: true })]),
+          ]),
+        ]
+      : [richText([line([emoji("warning"), txt(" Could not find that request.")])])],
   });
 });
 
@@ -269,12 +411,11 @@ app.action("reject_payment", async ({ ack, body, client }) => {
   await client.chat.update({
     channel,
     ts,
-    text: "Payment rejected",
+    text: "Rejected. No funds moved.",
     blocks: [
-      {
-        type: "section",
-        text: { type: "mrkdwn", text: "❌ *Rejected.* No funds moved." },
-      },
+      richText([
+        line([emoji("x"), txt(" Rejected.", { bold: true }), txt(" No funds moved.")]),
+      ]),
     ],
   });
 });

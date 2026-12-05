@@ -7,6 +7,7 @@
 
 import nodeHtmlToImage from "node-html-to-image";
 import { paymentCardHtml, type CardData } from "./template.js";
+import { swapCardHtml, type SwapCardData } from "./swap-template.js";
 
 export async function renderPaymentCard(data: CardData): Promise<Buffer> {
   const image = (await nodeHtmlToImage({
@@ -17,6 +18,19 @@ export async function renderPaymentCard(data: CardData): Promise<Buffer> {
       // --no-sandbox is needed in many local/CI environments
       args: ["--no-sandbox", "--disable-setuid-sandbox"],
       defaultViewport: { width: 680, height: 360, deviceScaleFactor: 2 },
+    },
+  })) as Buffer;
+  return image;
+}
+
+export async function renderSwapCard(data: SwapCardData): Promise<Buffer> {
+  const image = (await nodeHtmlToImage({
+    html: swapCardHtml(data),
+    type: "png",
+    transparent: true,
+    puppeteerArgs: {
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+      defaultViewport: { width: 640, height: 470, deviceScaleFactor: 2 },
     },
   })) as Buffer;
   return image;

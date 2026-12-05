@@ -54,6 +54,29 @@ function decide(text: string): AIMessage {
     });
   }
 
+  // --- intent: swap/trade/convert (an ACTION) ---
+  // e.g. "swap 1 ETH to USDC", "trade 2 eth for dai", "convert 500 usdc to eth"
+  if (/\bswap\b|\btrade\b|\bconvert\b|\bexchange\b/.test(lower)) {
+    // amount = first number; tokens = the two token symbols in order.
+    const amount = Number(text.match(/(\d+(?:\.\d+)?)/)?.[1] ?? 0);
+    const tokens = [...text.matchAll(/\b(usdc|usdt|eth|dai|weth)\b/gi)].map((m) =>
+      m[1].toUpperCase()
+    );
+    const fromToken = tokens[0] ?? "ETH";
+    const toToken = tokens[1] ?? "USDC";
+
+    return new AIMessage({
+      content: "",
+      tool_calls: [
+        {
+          name: "create_swap",
+          args: { fromToken, toToken, amount },
+          id: "call_swap_1",
+        },
+      ],
+    });
+  }
+
   // --- intent: pay/send (an ACTION) ---
   // e.g. "pay <@U123> 500 usdc"  or  "send 500 USDC to alice"
   if (/\bpay\b|\bsend\b|\btransfer\b/.test(lower)) {

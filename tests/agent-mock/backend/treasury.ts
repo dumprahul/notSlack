@@ -82,6 +82,56 @@ export async function createPayment(input: {
   return tx;
 }
 
+// ---- mock pricing ---------------------------------------------------------
+// Approx USD value per token — used to fake a swap quote. In the real app this
+// comes from the Uniswap /quote endpoint. SWAP POINT for real pricing.
+const USD_PRICE: Record<string, number> = {
+  ETH: 3200,
+  WETH: 3200,
+  USDC: 1,
+  USDT: 1,
+  DAI: 1,
+};
+
+/** Mock quote: how much `toToken` you get for `amount` of `fromToken`. */
+export function quoteSwap(fromToken: string, toToken: string, amount: number): number {
+  const from = USD_PRICE[fromToken.toUpperCase()] ?? 1;
+  const to = USD_PRICE[toToken.toUpperCase()] ?? 1;
+  return (amount * from) / to;
+}
+
+/**
+ * Format a token amount with sensible precision: small values (like ETH
+ * fractions) get more decimals so they don't collapse to "0".
+ */
+export function fmtAmount(n: number): string {
+  if (n === 0) return "0";
+  const digits = n >= 1000 ? 2 : n >= 1 ? 4 : 6;
+  return n.toLocaleString(undefined, { maximumFractionDigits: digits });
+}
+
+/**
+ * ACTION (step 1 of 2): create a SWAP request in PENDING state.
+ * Returns the pending tx (with a mock quote baked into the summary).
+ * In the real app this is where the Uniswap swap is prepared. SWAP POINT #1.
+ */
+export async function createSwap(input: {
+  fromToken: string;
+  toToken: string;
+  amount: number;
+}): Promise<Tx> {
+  const out = quoteSwap(input.fromToken, input.toToken, input.amount);
+  const tx: Tx = {
+    id: `tx_${nextId++}`,
+    kind: "swap",
+    summary: `Swap ${fmtAmount(input.amount)} ${input.fromToken} → ~${fmtAmount(out)} ${input.toToken}`,
+    status: "pending",
+    createdAt: new Date().toISOString().slice(0, 10),
+  };
+  transactions.push(tx);
+  return tx;
+}
+
 /**
  * ACTION (step 2 of 2): approve a pending tx -> mark executed.
  * In the real app, THIS is where the Uniswap swap actually fires.
