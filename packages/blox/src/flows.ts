@@ -149,14 +149,24 @@ export class Blox {
   private done(hash: Hex, opts?: { allowFailed?: boolean }): Promise<Settled> {
     return settle(this.client, this.gov, hash, opts);
   }
+  /** Broadcast without waiting; pair with `settle()` (the Relayer records the hash first, the Indexer matches on it). */
+  async sendOneSig(broadcaster: Wallet, m: MetaTransaction): Promise<Hex> {
+    return (await this.guard(broadcaster).requestAndApproveExecution(m, { from: broadcaster.account.address, gas: outerGas(innerGasOf(m)) })).hash;
+  }
+  async sendApprove(broadcaster: Wallet, m: MetaTransaction): Promise<Hex> {
+    return (await this.guard(broadcaster).approveTimeLockExecutionWithMetaTx(m, { from: broadcaster.account.address, gas: outerGas(innerGasOf(m)) })).hash;
+  }
+  async sendCancel(broadcaster: Wallet, m: MetaTransaction): Promise<Hex> {
+    return (await this.guard(broadcaster).cancelTimeLockExecutionWithMetaTx(m, { from: broadcaster.account.address })).hash;
+  }
   async submitOneSig(broadcaster: Wallet, m: MetaTransaction, opts?: { allowFailed?: boolean }) {
-    return this.done((await this.guard(broadcaster).requestAndApproveExecution(m, { from: broadcaster.account.address, gas: outerGas(innerGasOf(m)) })).hash, opts);
+    return this.done(await this.sendOneSig(broadcaster, m), opts);
   }
   async submitApprove(broadcaster: Wallet, m: MetaTransaction, opts?: { allowFailed?: boolean }) {
-    return this.done((await this.guard(broadcaster).approveTimeLockExecutionWithMetaTx(m, { from: broadcaster.account.address, gas: outerGas(innerGasOf(m)) })).hash, opts);
+    return this.done(await this.sendApprove(broadcaster, m), opts);
   }
   async submitCancel(broadcaster: Wallet, m: MetaTransaction) {
-    return this.done((await this.guard(broadcaster).cancelTimeLockExecutionWithMetaTx(m, { from: broadcaster.account.address })).hash);
+    return this.done(await this.sendCancel(broadcaster, m));
   }
   async submitBatch(broadcaster: Wallet, kind: ConfigBatch["kind"], m: MetaTransaction) {
     const from = { from: broadcaster.account.address, gas: outerGas(innerGasOf(m)) };

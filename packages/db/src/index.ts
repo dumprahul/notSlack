@@ -218,7 +218,7 @@ export async function setRequestStatus(
 
 export async function recordApproval(sql: Sql, a: { requestId: string; signer: string; action: string; sigHash: string; submittedTx?: string }) {
   await sql`INSERT INTO approval (request_id, signer, action, sig_hash, submitted_tx)
-            VALUES (${a.requestId}, ${lc(a.signer)}, ${a.action}, ${a.sigHash}, ${a.submittedTx ?? null})`;
+            VALUES (${a.requestId}, ${lc(a.signer)}, ${a.action}, ${a.sigHash}, ${a.submittedTx ? lc(a.submittedTx) : null})`;
 }
 export async function recordExecution(
   sql: Sql,
@@ -251,5 +251,20 @@ export async function getCursor(sql: Sql, gov: string) {
 export async function setCursor(sql: Sql, gov: string, block: bigint) {
   await sql`INSERT INTO indexer_cursor (gov_account, last_block) VALUES (${lc(gov)}, ${block})
             ON CONFLICT (gov_account) DO UPDATE SET last_block = GREATEST(indexer_cursor.last_block, EXCLUDED.last_block)`;
+}
+
+// ---------------------------------------------------------------- lookups used by the relayer / indexer
+export async function principalBySignerRef(sql: Sql, businessId: string, signerRef: string) {
+  const [row] = await sql<Principal[]>`SELECT * FROM (${PRINCIPALS(sql)}) p WHERE business_id = ${businessId} AND signer_ref = ${signerRef}`;
+  return row;
+}
+/** The request whose approval / one-sig was broadcast in `txHash` (the Indexer's fallback when txId is new). */
+export async function requestBySubmittedTx(sql: Sql, txHash: string) {
+  const [row] = await sql<RequestRow[]>`
+    SELECT r.* FROM request r JOIN approval a ON a.request_id = r.id WHERE a.submitted_tx = ${txHash.toLowerCase()} LIMIT 1`;
+  return row;
+}
+export async function setApprovalTx(sql: Sql, requestId: string, sigHash: string, txHash: string) {
+  await sql`UPDATE approval SET submitted_tx = ${txHash.toLowerCase()} WHERE request_id = ${requestId} AND sig_hash = ${sigHash}`;
 }
 
