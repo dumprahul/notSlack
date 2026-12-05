@@ -1,0 +1,20 @@
+{
+  "name": "notslack-bloxchain-spike",
+  "private": true,
+  "type": "module",
+  "description": "P1 throwaway: prove Bloxchain on Base Sepolia before the integration library.",
+  "scripts": {
+    "spike": "tsx"
+  },
+  "dependencies": {
+    "@bloxchain/contracts": "2.0.0",
+    "@bloxchain/sdk": "2.0.2",
+    "dotenv": "18.0.10",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

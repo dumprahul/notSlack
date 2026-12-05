@@ -1,0 +1,153 @@
+{
+  "gov": "0xd95ee403ca2D1cF16cCcfEd90A2E40b9A11ee2c9",
+  "mintTx": "0x95bc03c634761be05dfd3230e68dd0dd6fd6ae5b2015556a657037ec79aa5f64",
+  "mintGasUsed": "16156001",
+  "account": {
+    "gov": "0xd95ee403ca2D1cF16cCcfEd90A2E40b9A11ee2c9",
+    "owner": "0x0612D26676869aFcF8BCfdcC55Bd62a307fBF4b5",
+    "broadcasters": [
+      "0xa39d082463056c897f2626e9ADEd3bAA11e390a2"
+    ],
+    "recovery": "0x7C160A33C98F0D77C3e7e519a4eb679eA06cbB37",
+    "timeLockSec": "86400",
+    "protocolVersion": "1.1.0",
+    "supportedFunctions": 30,
+    "supportedRoles": 3
+  },
+  "ownerPermissionCount": 24,
+  "guardBatchTx": "0xc07fdb3e525b3ee3a0acd2263f9cbe6d78bafcdbda306fcf0a8cc44583dcab99",
+  "guardBatchGas": "5060585",
+  "predictedVault": "0x48AeA46a6a1C7209cA4439fEB9e3c0152Dae1560",
+  "opTypes": {
+    "createBusiness": "0xba0cec8e7b6820270aaab11d097c5a6ae332c6b9a4606be4e6c58d13fb63c44a",
+    "pay": "0x017399c4b596af557a600d6083540f318567e5474a6aeb8fd1fbd826b8f36040",
+    "payLarge": "0x3e09b30bf27c48a82351852841af4988faaa1ebf648224abd85a726f0a10cf89",
+    "agentSwap": "0xb9493d01f074412c16f610a7a5b01df108e2c37ab3720191cb6d2ab10f5ec509",
+    "pause": "0xf0344f49af53d136ef85ab0b6d72a6058b6ba2bb2f26b6b509a318620aa0c983"
+  },
+  "r1Tx": "0xb759f21c55b4558e3089ced61bc3cf7b1d0658b1818e6f76167afb730122704a",
+  "r1Gas": "3143244",
+  "r2Tx": "0x6b77e2b14f163d5da4f569707ab0f9cc214d12d19f2156fe9b426b48d5023cdd",
+  "r2Gas": "7712906",
+  "vaultConfigPools": [
+    {
+      "key": {
+        "currency0": "0x0000000000000000000000000000000000000000",
+        "currency1": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "fee": 500,
+        "tickSpacing": 15,
+        "hooks": "0x0000000000000000000000000000000000000000"
+      },
+      "staff": true,
+      "agent": true
+    },
+    {
+      "key": {
+        "currency0": "0x0000000000000000000000000000000000000000",
+        "currency1": "0xdDEceb3220912d2cB1caF8b5EdC96b028B41AA55",
+        "fee": 500,
+        "tickSpacing": 10,
+        "hooks": "0x0000000000000000000000000000000000000000"
+      },
+      "staff": true,
+      "agent": true
+    },
+    {
+      "key": {
+        "currency0": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "currency1": "0xdDEceb3220912d2cB1caF8b5EdC96b028B41AA55",
+        "fee": 100,
+        "tickSpacing": 1,
+        "hooks": "0x0000000000000000000000000000000000000000"
+      },
+      "staff": true,
+      "agent": true
+    }
+  ],
+  "createBusinessTx": "0xde59574247076ac7291649d46d57d088cd01b6c91ca10ba2d80e5ecc3caa8067",
+  "createBusinessGas": "2756385",
+  "vault": "0x48AeA46a6a1C7209cA4439fEB9e3c0152Dae1560",
+  "flowResults": {
+    "A_pay": {
+      "txId": "7",
+      "status": "COMPLETED",
+      "supplierGot": "2000000"
+    },
+    "B_failed": {
+      "txId": "8",
+      "status": "FAILED",
+      "vaultReason": "AboveFastCap()"
+    },
+    "C_signedApproveBlocked": {
+      "failed": true,
+      "reason": "The contract function \"approveTimeLockExecutionWithMetaTx\" reverted. |  | Error: NoPermission(address caller)"
+    },
+    "C_ownerSignedApproveBlocked": {
+      "failed": true,
+      "reason": "The contract function \"approveTimeLockExecutionWithMetaTx\" reverted. |  | Error: NoPermission(address caller)"
+    },
+    "C_earlyApproveBlocked": {
+      "failed": true,
+      "reason": "The contract function \"approveTimeLockExecution\" reverted with the following signature: | 0xee142cd7 | "
+    },
+    "C_veto": {
+      "txId": "9",
+      "status": "CANCELLED"
+    },
+    "D_requesterCantApprove": {
+      "failed": true,
+      "reason": "The contract function \"approveTimeLockExecutionWithMetaTx\" reverted with the following signature: | 0x3b94fe24 | "
+    },
+    "D_agentCantApprove": {
+      "failed": true,
+      "reason": "The contract function \"approveTimeLockExecutionWithMetaTx\" reverted with the following signature: | 0x3b94fe24 | "
+    },
+    "D_approverCantRequest": {
+      "failed": true,
+      "reason": "The contract function \"executeWithTimeLock\" reverted. |  | Error: NoPermission(address caller)"
+    },
+    "E_agentSwap": {
+      "status": "COMPLETED",
+      "vaultOpenUsdGained": "999899"
+    },
+    "E_agentCantPause": {
+      "failed": true,
+      "reason": "The contract function \"requestAndApproveExecution\" reverted with the following signature: | 0x3b94fe24 | "
+    },
+    "F_revokedAgentBlocked": {
+      "failed": true,
+      "reason": "The contract function \"requestAndApproveExecution\" reverted with the following signature: | 0x3b94fe24 | "
+    },
+    "G_pause": {
+      "status": "COMPLETED",
+      "paused": true
+    }
+  },
+  "signerNonces": {
+    "OWNER": "7",
+    "APPROVER": "2",
+    "VETOER": "2",
+    "AGENT": "1",
+    "RECOVERY": "1"
+  },
+  "recoveryAsBroadcaster": {
+    "requestReverted": false,
+    "reason": null,
+    "pendingTxId": "14"
+  },
+  "recoveryAsBroadcasterApproved": {
+    "txId": "15",
+    "approveReverted": false,
+    "reason": null,
+    "isBroadcaster": true,
+    "broadcasters": [
+      "0xa39d082463056c897f2626e9ADEd3bAA11e390a2",
+      "0x7C160A33C98F0D77C3e7e519a4eb679eA06cbB37"
+    ]
+  },
+  "payLargeQueued": {
+    "txId": "16",
+    "releaseTime": "1796562878",
+    "requestTx": "0x2e7cafb42f2a04d9d29ccf5b686c30302277718a0fd63b6c057cd6313c1b8cb8"
+  }
+}
