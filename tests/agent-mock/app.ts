@@ -319,7 +319,11 @@ async function resolveName(client: any, recipient: string): Promise<string> {
 // @mention in a channel -> run the agent (reply threaded)
 // ---------------------------------------------------------------------------
 app.event("app_mention", async ({ event, say, client }) => {
-  const text = event.text ?? "";
+  const raw = event.text ?? "";
+  // The bot's own mention leads an app_mention (e.g. "<@BOT> pay <@Rahul> 2 usdc").
+  // Strip that leading mention so the FIRST remaining <@...> is the real
+  // recipient, not the bot.
+  const text = raw.replace(/^\s*<@[A-Z0-9]+>\s*/i, "");
   console.log("📣 mention:", text);
   // Reply inline in the channel (no thread). Pass event.ts as the 5th arg later
   // if/when a specific response should be threaded.
