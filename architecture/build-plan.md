@@ -14,7 +14,7 @@ Tick boxes as work lands. Each phase has an **exit gate**. Don't start a phase u
 |---|-------|-----------|--------|
 | P0 | Decisions, repo, accounts | — | ⬜ |
 | P1 | Bloxchain spike on Base Sepolia | P0 | ⬜ |
-| P2 | Smart contracts + Foundry tests | P0 (P1 for integration tests) | ⬜ |
+| P2 | Smart contracts + Foundry tests | P0 (P1 for integration tests) | ✅ (fork test → P3) |
 | P3 | Deploy + seed Uniswap v4 pools | P2 | ⬜ |
 | P4 | `@notslack/blox` integration library | P1, P3 | ⬜ |
 | P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ⬜ |
@@ -99,27 +99,39 @@ Throwaway scripts in `spike/` using viem + `@bloxchain/sdk@2`. Each item is answ
 
 ## P2 · Smart contracts (`contracts/`, Foundry)
 
-Solidity 0.8.x, OpenZeppelin (SafeERC20, ReentrancyGuard, Clones). Spec §11.
+Solidity 0.8.26 (cancun), OpenZeppelin v5.1, Uniswap v4-core v4.0.0. Spec §11.
 
-- [ ] `OpenUSD` — ERC-20 test stablecoin (name `OpenUSD`, symbol `OpenUSD`, 6 decimals). Replaces MockUSDT. **Open mint:** `mint(address to, uint256 amount)` is public with no access control, so anyone (team, agents, demo users, scripts) can mint test tokens. Testnet only.
-- [ ] `StableOracle` — fixed 1.00 USDC/USD and OpenUSD/USD (testnet)
-- [ ] `OracleRouter` — Chainlink ETH/USD with a staleness check + stables via StableOracle; `quote(tIn, tOut, amt)` handles decimals
-- [ ] `BusinessTreasury` — `initialize`, per-token `TokenPolicy`, `pay` / `payLarge` / `agentPay` / `agentAutoPay` / `swap` / `agentSwap`, setters, `pause` / `unpause`, daily `spent` buckets, `usedRequest`, `invoicePaid`, native ETH `receive`
-- [ ] `BusinessFactory` — `predictVault(gov)`, `createBusiness` (msg.sender = gov), CREATE2 clone
-- [ ] `UniswapV4Adapter` — `onlyVault`, typed params only, oracle floor, native ETH as currency0, output returned to the vault
-- [ ] Events the Indexer needs: `Paid`, `Swapped`, `PolicySet`, `RecipientSet`, `Paused`/`Unpaused`, `BusinessCreated`
+- [x] `OpenUSD` (`src/test-helpers/OpenUSD.sol`): ERC-20 test stablecoin, name/symbol `OpenUSD`, 6 decimals. **Open mint:** `mint(to, amount)` and `mint(amount)` have no access control. Testnet only.
+- [x] `StableOracle`: Chainlink-compatible feed, fixed 1.00 for USDC/USD and OpenUSD/USD (testnet)
+- [x] `OracleRouter`: one USD feed per token, staleness check, `quote(tIn, tOut, amt)` handles decimals. Deployer is the owner and sets the feeds.
+- [x] `BusinessTreasury`: clone + `initialize(gov, InitConfig)`, per-token `TokenPolicy`, `pay` / `payLarge` / `agentPay` / `agentAutoPay` / `swap` / `agentSwap`, setters, `pause` / `unpause`, daily `spent` buckets, `usedRequest`, `invoicePaid`, native ETH `receive`
+- [x] `BusinessFactory`: `predictVault(gov)`, `createBusiness` (msg.sender = gov), CREATE2 clone, `isVault` registry
+- [x] `UniswapV4Adapter`: `onlyVault` (factory registry), typed params, oracle floor, native ETH, calls PoolManager directly (unlock → swap → settle/take), refunds any unfilled input
+- [x] Events for the Indexer: `Paid`, `Swapped`, `TokenPolicySet`, `RecipientSet`, `AutoPaySet`, `PoolSet`, `Paused`/`Unpaused`, `BusinessCreated`, `SwapExecuted`
 
-### Must-pass tests (spec §14.1)
-- [ ] **Invariant:** no non-gov caller ever changes vault state (fuzzed handler, `nonGovSuccesses == 0`)
-- [ ] Factory: only gov creates; vault lands at `predictVault`
-- [ ] Per token: `pay` at cap passes, cap+1 reverts; `payLarge` at/below cap reverts
-- [ ] `agentAutoPay`: disabled / not supplier / monthly cap / duplicate invoice → revert
-- [ ] `agentSwap`: non-agent pool / cap / daily budget / 11th swap → revert; output stays in vault
-- [ ] Native ETH pay and swap both directions; failed ETH send reverts
-- [ ] Pause blocks every money function
-- [ ] Fork tests against Base Sepolia for the adapter with real v4 PoolManager
+**Ways the code differs from the spec sketch (§11), to carry into P4:**
+- Reverts use **custom errors** (e.g. `AboveFastCap()`, `DailyLimit(kind, token)`), not strings. The Indexer decodes them from the ABI.
+- Two extra governed setters: **`setAdapter`** and **`setSwapParams`** (slippage ≤ 10%, agent swaps per day). Register both as **DELAY_ONLY** in Bloxchain.
+- `InitConfig` sets everything on day one (adapter, slippage, tokens, suppliers, auto-pay caps, pools) in the same transaction as `createBusiness`.
+- `setPool` takes the whole `PoolKey` (not a `poolId`) and rejects pools with hooks.
+- `swap` and `agentSwap` require the **output** token to be enabled too, and check that the output really came back to the vault.
+- Agent payments count against their own bucket **and** the shared daily payment budget.
+- The adapter does not use the Universal Router; it calls the v4 PoolManager directly.
 
-**Exit gate:** `forge test` green incl. invariants + fork tests; coverage on vault ≥ 90%.
+### Must-pass tests (spec §14.1): 64 tests, all passing
+- [x] **Invariant:** no non-gov caller ever changes vault state (`VaultInvariant.t.sol`, 8,192 random calls)
+- [x] Factory: only gov creates; vault lands at `predictVault`; one vault per gov and per businessId
+- [x] Per token: `pay` at cap passes, cap+1 reverts; `payLarge` at/below cap reverts (USDC, OpenUSD, ETH)
+- [x] `agentAutoPay`: disabled / not eligible / monthly cap / duplicate invoice / auto cap → revert
+- [x] `agentSwap`: non-agent pool / cap / daily budget / 11th swap → revert; output stays in vault
+- [x] Native ETH pay and swap both directions; failed ETH send reverts
+- [x] Pause blocks every money function
+- [x] Adapter against a **real v4 PoolManager** (local): ETH↔USDC, stable↔stable, oracle floor, stale oracle, onlyVault, hooks rejected
+- [ ] Fork test against the live Base Sepolia PoolManager (needs an RPC URL; do it in P3)
+
+Coverage: BusinessTreasury 98.7% of lines, Factory 100%, Adapter 100%, overall 96.3%.
+
+**Exit gate:** ✅ `forge test` green incl. the invariant; vault coverage ≥ 90%. The fork test carries over to P3.
 
 ---
 
@@ -249,5 +261,6 @@ Promote the card/modal work from `tests/agent-mock` (layered cards, swap modal, 
 | Date | Item | Outcome |
 |------|------|---------|
 | 2026-12-05 | Bloxchain docs analyzed | See `bloxchain-reference.md` §7.2–7.4 |
+| 2026-12-05 | P2 contracts done | 64 tests green; deviations from spec §11 listed in P2 |
 | 2026-12-05 | MockUSDT renamed | `OpenUSD`, 6 decimals, public `mint` (anyone can mint test tokens) |
 | | | |
