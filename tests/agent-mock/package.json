@@ -5,7 +5,8 @@
   "description": "Mock agent: LangGraph-style tool-calling + Slack confirm/approve UX, fake backend",
   "type": "module",
   "scripts": {
-    "dev": "tsx app.ts"
+    "dev": "tsx app.ts",
+    "start": "tsx app.ts"
   },
   "dependencies": {
     "@langchain/core": "^0.3.40",
