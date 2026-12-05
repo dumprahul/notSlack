@@ -6,12 +6,15 @@
   "description": "End-to-end gates that run real services against Base Sepolia.",
   "scripts": {
     "gate:p5": "tsx p5-gate.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "gate:p6": "tsx p6-gate.ts",
+    "release:p6": "tsx p6-release.ts"
   },
   "dependencies": {
     "@notslack/blox": "0.1.0",
     "@notslack/db": "0.1.0",
     "@notslack/indexer": "0.1.0",
+    "@notslack/orchestrator": "0.1.0",
     "@notslack/relayer": "0.1.0",
     "@notslack/shared": "0.1.0",
     "@notslack/signer": "0.1.0",
