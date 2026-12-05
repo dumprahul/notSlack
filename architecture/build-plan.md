@@ -18,7 +18,7 @@ Tick boxes as work lands. Each phase has an **exit gate**. Don't start a phase u
 | P3 | Deploy + seed Uniswap v4 pools | P2 | ✅ deployed + seeded (verify pending) |
 | P4 | `@notslack/blox` integration library | P1, P3 | ✅ live exit gate passed (readBack 69/69) |
 | P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ✅ exit gate passed (Privy backend pending) |
-| P6 | Orchestrator + core flows (§10) | P5 | ⬜ |
+| P6 | Orchestrator + core flows (§10) | P5 | ✅ (24h releases pending 2026-12-06) |
 | P7 | Portal onboarding (steps 1–9) | P4, P5 | ⬜ |
 | P8 | Slack app (production version of agent-mock) | P6 | ⬜ |
 | P9 | MCP server + agents (Invoice Bot, Risk Agent) | P6 | ⬜ |
@@ -186,7 +186,7 @@ Wraps the SDK (spec §12). Pure functions + viem clients; no business logic. Cod
 **Findings to carry forward:**
 - **Explicit outer gas on every executing tx.** `eth_estimateGas` sizes for outer success, and an inner out-of-gas doesn't revert the outer tx, so the first live guard batch went FAILED with empty data. Fixed in `outerGas()`. The P5 Relayer must never estimate these.
 - **Owner signs 6 times, not 4:** 2 guard batches, 3 role batches (62 actions at ~400k gas each), and createBusiness. P7 shows one review screen and signs the batches in sequence.
-- Not tested live yet: a separate `org.admin` (custom ADMIN_REQUESTER / LARGE_APPROVER roles), agentPay / agentAutoPay / swap flows, and the on-chain approve after 24h. Cover these in P6 / P10.
+- Not tested live yet: a separate `org.admin` (custom ADMIN_REQUESTER / LARGE_APPROVER roles) and the on-chain approve after 24h (P6 release script, 2026-12-06). agentPay / agentAutoPay / swap flows: covered live in P6.
 
 ---
 
@@ -211,17 +211,33 @@ Wraps the SDK (spec §12). Pure functions + viem clients; no business logic. Cod
 
 Picks the vault function by token + amount + actor. Each flow has an E2E test on Base Sepolia.
 
-- [ ] 10.1 Small payment: Sarah requests → Priya one-click → `pay`
-- [ ] 10.2 Large payment: `payLarge` delayed 24h (deadline ~72h), veto window, release
-- [ ] 10.3 Agent payment: `agentPay`, a human approves
-- [ ] 10.4 Agent auto-payment: `agentAutoPay`, no human, supplier monthly cap
-- [ ] 10.5 Agent swap: `agentSwap`, one-sig
-- [ ] 10.6 Staff swap incl. ETH: `swap`
-- [ ] 10.7 Emergency pause (GUARDIAN one-sig); unpause delayed 24h
-- [ ] Veto = signed cancel on a pending delayed request
-- [ ] Config changes (`setRecipient`, `setTokenPolicy`, `setPool`, `setAutoPay`) as delayed requests
+- [x] 10.1 Small payment: Sarah requests → Priya one-click → `pay` (and reject = signed cancel)
+- [x] 10.2 Large payment: `payLarge` delayed 24h (deadline 72h), veto window, early release refused — **release itself runs 2026-12-06 after 14:22 UTC** (`P6_INDEX=3 npm run release:p6 -w @notslack/e2e`)
+- [x] 10.3 Agent payment: `agentPay`, a human approves; agents get 403 on approve
+- [x] 10.4 Agent auto-payment: `agentAutoPay`, no human; same invoice → same request; autoCap and supplier monthly cap refused
+- [x] 10.5 Agent swap: `agentSwap`, one-sig (OpenUSD → USDC)
+- [x] 10.6 Staff swap incl. ETH: `swap` ETH → USDC, Priya approves
+- [x] 10.7 Emergency pause (GUARDIAN one-sig), payments refused while paused; unpause requested as a 24h owner tx (release 2026-12-06, same script)
+- [x] Veto = signed cancel on a pending `payLarge`
+- [x] Config changes as delayed owner requests (`setSwapParams` live; same path for every setter)
 
 **Exit gate:** all flows pass E2E; every rejection path shows the vault's reason.
+
+**Done 2026-12-05.** `services/e2e/p6-gate.ts`: 23/23 checks in 129 s, on a fresh `p6-live-3` business (owner account index 3, auto-pay on). Each flow goes through Orchestrator HTTP (HMAC for Slack/portal, `Bearer` API key for the agent) → Signer → Relayer → chain → Indexer. Refusals came back with the vault's own reason: DailyLimit, NotSupplier, AboveAgentCap, AboveAutoCap, SupplierMonthlyCap, AboveAgentSwapCap, AboveSwapCap, IsPaused, plus policy refusals (NotApprovable, MissingRole, BeforeReleaseTime).
+
+Design (`services/orchestrator`):
+- **Pre-flight:** before signing, `eth_call` the exact vault call as 0xGov and decode the revert. Nothing is signed or spent on a request the vault would refuse.
+- **Routing:**
+  - Staff: `pay` up to fastCap, `payLarge` above it.
+  - Agents: `agentPay` (human approves), `agentAutoPay` (one signature), `agentSwap` (one signature).
+  - Staff swap: `swap`. Pools come from `POOLS` by token pair.
+- **Owner actions** (setters, unpause, release, owner cancel): the Orchestrator returns unsigned calldata for the portal's passkey (`@notslack/blox` `owner.ts`), then `trackOwnerTx` follows the request to PENDING.
+- **Idempotency:** `idempotencyKey` maps to the vault request id. Auto-pay defaults it to the invoice, so a retried agent call finds the existing request instead of paying twice.
+- **Onboarding:** steps 3–9 are now a single resumable `onboardBusiness()` in blox (P7 portal will call it).
+
+Findings:
+- **ETH pools drift from the oracle.** Both ETH pools read 374 bps under the ETH/USD feed. The pre-flight refused staff ETH swaps with `BelowOracleFloor`, which is correct: no value lost, no approver click wasted. `contracts/script/Rebalance.s.sol` fixed it (about 4 USDC + 5 OpenUSD). Run it before demos. The P10 demo checklist should include it, or a cron.
+- **A pause blocks the rest of a gate run on that vault until tomorrow's unpause.** The gate runs pause last and takes `P6_INDEX` so a rerun uses a fresh business.
 
 ---
 
