@@ -10,12 +10,14 @@ import {
   Bot,
   Building2,
   Settings,
+  SlidersHorizontal,
   ShieldCheck,
   ChevronDown,
 } from "lucide-react";
 import { BUSINESS } from "../../lib/treasury-data";
 
 const NAV = [
+  { href: "/configure", label: "Configurations", icon: SlidersHorizontal },
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/treasury", label: "Treasury", icon: Wallet },
   { href: "/requests", label: "Requests", icon: ArrowLeftRight },
