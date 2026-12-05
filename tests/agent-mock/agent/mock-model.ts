@@ -15,18 +15,23 @@
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 
 // Pull the latest human text out of the message list.
+// Keep ORIGINAL case — Slack mentions are <@U...> with a capital U, and
+// lowercasing would both break the mention and let digits in the user id
+// leak into the amount parser.
 function lastUserText(messages: BaseMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m.getType() === "human") return String(m.content).toLowerCase();
+    if (m.getType() === "human") return String(m.content);
   }
   return "";
 }
 
 // Very small deterministic "parser" standing in for the LLM's reasoning.
 function decide(text: string): AIMessage {
+  const lower = text.toLowerCase(); // use for intent/keyword matching only
+
   // --- intent: balances (a READ) ---
-  if (/balance|funds|treasury|how much/.test(text)) {
+  if (/balance|funds|treasury|how much/.test(lower)) {
     return new AIMessage({
       content: "",
       tool_calls: [{ name: "get_balances", args: {}, id: "call_balances_1" }],
@@ -35,13 +40,19 @@ function decide(text: string): AIMessage {
 
   // --- intent: pay/send (an ACTION) ---
   // e.g. "pay <@U123> 500 usdc"  or  "send 500 USDC to alice"
-  if (/\bpay\b|\bsend\b|\btransfer\b/.test(text)) {
-    const amount = Number(text.match(/(\d+(?:\.\d+)?)/)?.[1] ?? 0);
+  if (/\bpay\b|\bsend\b|\btransfer\b/.test(lower)) {
+    // Keep the FULL mention token (<@U...>) for display — Slack renders it
+    // as the clickable @name. We parse amount/token from the text with the
+    // mention REMOVED, so digits inside the user id can't be misread as the amount.
+    const mention = text.match(/<@[A-Z0-9]+>/i)?.[0];
+    const textNoMention = text.replace(/<@[A-Z0-9]+>/gi, " ");
+
+    const amount = Number(textNoMention.match(/(\d+(?:\.\d+)?)/)?.[1] ?? 0);
     const token =
-      text.match(/\b(usdc|usdt|eth|dai|weth)\b/)?.[1]?.toUpperCase() ?? "USDC";
-    // recipient: a slack mention <@U...> if present, else a bare word after "to"
-    const mention = text.match(/<@([a-z0-9]+)>/i)?.[0];
-    const named = text.match(/to\s+(@?\w+)/)?.[1];
+      textNoMention.match(/\b(usdc|usdt|eth|dai|weth)\b/i)?.[1]?.toUpperCase() ??
+      "USDC";
+    // recipient: the full <@U...> mention if present, else a bare word after "to"
+    const named = textNoMention.match(/to\s+(@?\w+)/i)?.[1];
     const recipient = mention ?? named ?? "unknown";
 
     return new AIMessage({
