@@ -14,3 +14,4 @@ export { BusinessFactoryAbi } from "./abi/BusinessFactory.ts";
 export { UniswapV4AdapterAbi } from "./abi/UniswapV4Adapter.ts";
 export { OpenUSDAbi } from "./abi/OpenUSD.ts";
 export { OracleRouterAbi } from "./abi/OracleRouter.ts";
+export * from "./owner.ts";
