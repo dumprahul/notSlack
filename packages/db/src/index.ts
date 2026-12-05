@@ -310,3 +310,8 @@ export async function businessById(sql: Sql, id: string) {
   const [row] = await sql<Business[]>`SELECT * FROM business WHERE id = ${id}`;
   return row;
 }
+/** Idempotency: a retried Slack action / MCP call with the same key finds the request it already made. */
+export async function requestByKey(sql: Sql, businessId: string, requestKey: string) {
+  const [row] = await sql<RequestRow[]>`SELECT * FROM request WHERE business_id = ${businessId} AND request_key = ${requestKey}`;
+  return row;
+}
