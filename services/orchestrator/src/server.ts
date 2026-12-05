@@ -1,6 +1,6 @@
 // HTTP front of the Orchestrator. POST /v1/<action>, JSON (bigint-safe wire format).
 //   internal callers (Slack app, owner portal): HMAC header, body = { actor, ...input }
-//   agents (MCP server / API): `authorization: Bearer <apiKey>`, actor is always that agent, and only agent actions
+//   agents (MCP server / API): `authorization: Bearer <apiKey>`, actor is always that agent, only the spec §13.3 tools
 // A refusal is 422 { error: <vault or policy code>, reason: <plain words> } so Slack/MCP can show the vault's reason.
 import { createServer, type Server } from "node:http";
 import { z } from "zod";
@@ -33,7 +33,8 @@ const INPUT = {
   overview: z.object({}),
 } as const;
 type Action = keyof typeof INPUT;
-const AGENT_ACTIONS = new Set<Action>(["requestPayment", "autoPay", "swap", "overview"]);
+/** Spec §13.3 MCP tools. The principal's roles still decide: veto needs VETOER, pause GUARDIAN (Risk Agent). */
+const AGENT_ACTIONS = new Set<Action>(["requestPayment", "autoPay", "swap", "veto", "pause", "overview"]);
 
 function run(o: Orchestrator, action: Action, actor: Actor, i: any) {
   switch (action) {
