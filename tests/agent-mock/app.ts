@@ -31,15 +31,21 @@ const app = new App({
 // ---------------------------------------------------------------------------
 // @mention -> run the agent -> show the right thing
 // ---------------------------------------------------------------------------
-app.event("app_mention", async ({ event, say }) => {
-  const text = event.text ?? "";
-  console.log("📣 mention:", text);
-
+// ---------------------------------------------------------------------------
+// Shared: run the agent on some text, then render the result into Slack.
+// Used by BOTH the @mention handler (channels) and the DM handler.
+//   `say` posts the reply; `threadTs` threads it (channels) or is undefined (DMs).
+// ---------------------------------------------------------------------------
+async function handleUserText(
+  text: string,
+  say: (msg: any) => Promise<any>,
+  threadTs?: string
+) {
   const result = await runAgent(text);
 
   // --- plain text reply ---
   if (result.type === "text") {
-    await say({ thread_ts: event.ts, text: result.text });
+    await say({ thread_ts: threadTs, text: result.text });
     return;
   }
 
@@ -49,7 +55,7 @@ app.event("app_mention", async ({ event, say }) => {
       .map((b) => `• *${b.amount.toLocaleString()} ${b.token}* on ${b.chain}`)
       .join("\n");
     await say({
-      thread_ts: event.ts,
+      thread_ts: threadTs,
       text: "Treasury balances",
       blocks: [
         {
@@ -66,7 +72,7 @@ app.event("app_mention", async ({ event, say }) => {
     // create the pending tx now so the buttons have an id to act on
     const tx = await createPayment(result.args);
     await say({
-      thread_ts: event.ts,
+      thread_ts: threadTs,
       text: result.preview,
       blocks: [
         {
@@ -98,7 +104,31 @@ app.event("app_mention", async ({ event, say }) => {
       ],
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// @mention in a channel -> run the agent (reply threaded)
+// ---------------------------------------------------------------------------
+app.event("app_mention", async ({ event, say }) => {
+  const text = event.text ?? "";
+  console.log("📣 mention:", text);
+  await handleUserText(text, say, event.ts);
 });
+
+// ---------------------------------------------------------------------------
+// Direct message to the bot -> run the agent (no @mention needed, no thread)
+// Only react to real user DMs: channel_type "im", and ignore the bot's own
+// messages / edits / other subtypes (which have a `subtype` or `bot_id`).
+// ---------------------------------------------------------------------------
+app.message(async ({ message, say }) => {
+  const m = message as any;
+  if (m.channel_type !== "im") return; // DMs only
+  if (m.subtype || m.bot_id) return; // ignore non-user / bot messages
+  const text = m.text ?? "";
+  console.log("💬 DM:", text);
+  await handleUserText(text, say);
+});
+
 
 // ---------------------------------------------------------------------------
 // Approve button -> resume the action (mock "execute")
