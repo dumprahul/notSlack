@@ -4,43 +4,61 @@ import { useCallback } from "react";
 import { DitherCanvas, type DitherRender } from "./DitherCanvas";
 
 /**
- * Indigo halftone "waveform skyline" — rows of dots whose length is driven by a
- * layered sine profile, denser toward the edges and sparse in the middle so the
- * centered hero text stays readable. Rows breathe slowly over time.
+ * Indigo halftone "data skyline" — two mountain-like masses (one lower-left,
+ * one taller on the right) built from rows of horizontal dashes of varying
+ * length. The field drifts slowly and continuously, like data streaming
+ * sideways, with the center kept sparse so the hero text stays readable.
+ *
+ * Motion is ambient (slow, looping) — not cursor- or scroll-reactive.
  */
 export function HeroWaveform({ className }: { className?: string }) {
   const render = useCallback<DitherRender>((ctx, time, w, h) => {
     const indigo = "#4f46ff";
-    const cell = 7;
-    const dot = 2.4;
-    const cols = Math.ceil(w / cell);
-    const rows = Math.ceil(h / cell);
+    const rowH = 6; // vertical spacing between dash-rows
+    const unit = 7; // horizontal grid unit for dash placement
+    const rows = Math.ceil(h / rowH);
+    const cols = Math.ceil(w / unit);
     const t = time / 1000;
-    const midX = cols / 2;
+
+    // Two skyline masses defined by a peak x-position and spread.
+    // Heights are fractions of canvas height measured up from the bottom.
+    const leftPeakX = w * 0.08;
+    const rightPeakX = w * 0.95;
+
+    const massHeight = (x: number) => {
+      // left mass: moderate, broad
+      const dl = Math.abs(x - leftPeakX) / (w * 0.26);
+      const left = Math.max(0, 1 - dl) * 0.52;
+      // right mass: taller, narrower, reaching up the right edge
+      const dr = Math.abs(x - rightPeakX) / (w * 0.3);
+      const right = Math.max(0, 1 - dr) * 0.92;
+      return Math.max(left, right);
+    };
 
     ctx.fillStyle = indigo;
     for (let r = 0; r < rows; r++) {
-      const y = r * cell + cell / 2;
-      // vertical envelope: strongest at bottom, fading up
-      const vy = r / rows;
+      const y = r * rowH;
+      const ny = 1 - r / rows; // 0 at top, 1 at bottom
       for (let c = 0; c < cols; c++) {
-        const x = c * cell + cell / 2;
-        // distance from horizontal center, 0..1
-        const dx = Math.abs(c - midX) / midX;
-        // skyline profile: taller "buildings" toward the sides
-        const profile =
-          0.5 +
-          0.35 * Math.sin(c * 0.22 + t * 0.4) +
-          0.25 * Math.sin(c * 0.07 - t * 0.25) +
-          0.2 * Math.sin(r * 0.3 + c * 0.1);
-        // density: high at edges (dx->1) and lower band (vy->1), low in center
-        const density = dx * 0.85 * vy + 0.12 * profile;
-        const threshold = 0.55 - vy * 0.15;
-        if (density * profile > threshold) {
-          const a = Math.min(1, density) * (0.35 + 0.65 * vy);
-          ctx.globalAlpha = a;
-          ctx.fillRect(x - dot / 2, y - dot / 2, dot, dot);
-        }
+        const x = c * unit;
+        const silhouette = massHeight(x);
+        // only draw inside the mass silhouette (below its height line)
+        if (ny > silhouette) continue;
+
+        // streaming shimmer: a slow travelling wave gates which dashes show,
+        // plus a stable hash so the texture reads as structured data rows
+        const hash = Math.sin(c * 12.9898 + r * 4.1414) * 43758.5453;
+        const rnd = hash - Math.floor(hash);
+        const wave = 0.5 + 0.5 * Math.sin(c * 0.18 - t * 0.9 + r * 0.25);
+        const gate = rnd * 0.6 + wave * 0.5;
+        if (gate < 0.5) continue;
+
+        // dash length grows toward the base of the mass and with the wave
+        const depth = silhouette > 0 ? 1 - ny / silhouette : 0; // 0 top →1 base
+        const len = unit * (0.35 + depth * 0.5) + wave * 3;
+        const alpha = 0.3 + depth * 0.55 + wave * 0.15;
+        ctx.globalAlpha = Math.min(1, alpha);
+        ctx.fillRect(x, y + rowH / 2 - 1, Math.max(2, len - 1.5), 2);
       }
     }
     ctx.globalAlpha = 1;
