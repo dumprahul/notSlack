@@ -28,6 +28,8 @@ const INPUT = {
   trackOwnerTx: z.object({ requestId: z.string().uuid(), hash }),
   releaseTx: z.object({ requestId: z.string().uuid() }),
   ownerCancelTx: z.object({ requestId: z.string().uuid() }),
+  timeLockChange: z.object({ seconds: z.union([z.bigint(), z.string().regex(/^\d{1,10}$/).transform(BigInt), z.number().int().positive().transform(BigInt)]), reason: z.string().max(500).optional() }),
+  timeLockSubmit: z.object({ requestId: z.string().uuid(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/) }),
   overview: z.object({}),
 } as const;
 type Action = keyof typeof INPUT;
@@ -46,6 +48,8 @@ function run(o: Orchestrator, action: Action, actor: Actor, i: any) {
     case "trackOwnerTx": return o.trackOwnerTx(actor, i.requestId, i.hash);
     case "releaseTx": return o.releaseTx(actor, i.requestId);
     case "ownerCancelTx": return o.ownerCancelTx(actor, i.requestId);
+    case "timeLockChange": return o.timeLockChange(actor, i.seconds, i.reason);
+    case "timeLockSubmit": return o.timeLockSubmit(actor, i.requestId, i.signature);
     case "overview": return o.overview(actor);
   }
 }

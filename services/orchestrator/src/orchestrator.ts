@@ -7,14 +7,20 @@
 //   pre-flight the exact call as 0xGov: a vault revert is refused here with the vault's own reason
 //   create the request row + audit, enqueue the intent
 //
-// Owner actions (config setters, unpause, release after 24h, owner cancel) are passkey-signed in the portal:
+// Owner actions (config setters, unpause, release after the time lock, owner cancel, time-lock change) are passkey-signed in the portal:
 // the Orchestrator returns unsigned calldata and tracks the hash the portal reports.
 import { randomUUID } from "node:crypto";
 import { keccak256, toBytes, type Address, type Hex } from "viem";
 import { GuardController } from "@bloxchain/sdk";
 import {
+  Blox,
+  BloxReader,
   CHAIN,
+  TIME_LOCK_UPDATE_HANDLER,
+  checkTimeLock,
+  timeLockUpdateCall,
   TOKENS,
+  formatTimeLock,
   requestId as toRequestId,
   settle,
   unsignedCancel,
@@ -28,10 +34,11 @@ import {
   type VaultFn,
 } from "@notslack/blox";
 import * as db from "@notslack/db";
+import { fromWire, toWire } from "@notslack/shared";
 import type { RelayJob } from "@notslack/relayer";
 import { fromUnits, symbolOf, toUnits, tokenSymbol } from "./amounts.ts";
 import { Rejected } from "./errors.ts";
-import { APPROVABLE, DEADLINE_SEC, VETOABLE, pickPayFn, pickPool, type ActorKind } from "./policy.ts";
+import { APPROVABLE, VETOABLE, deadlineSec, pickPayFn, pickPool, type ActorKind } from "./policy.ts";
 import { KIND, preflight, vaultReader } from "./vault.ts";
 
 export type Actor =
@@ -87,6 +94,9 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
   // ------------------------------------------------------------ shared bits
   const chainNow = async () => (await client.getBlock()).timestamp;
+  /** The account's time lock, from chain (views are permissioned: read as the owner). It can change, so never cached. */
+  const timeLockOf = (ctx: Ctx) => new BloxReader(client, ctx.gov, ctx.business.owner_wallet as Address).timeLockSec();
+  const deadlineOf = async (ctx: Ctx, fn: string) => (await chainNow()) + deadlineSec(fn, fn === "payLarge" ? await timeLockOf(ctx) : 0n);
   const invoiceRef = (ref: string): Hex => keccak256(toBytes(ref));
 
   /** Same idempotency key → same request (a double-clicked button or retried MCP call makes one payment). */
@@ -139,7 +149,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const policy = await reader.policy(token);
     const fn = pickPayFn(kind, amount, policy.fastCap);
     const ref = i.ref?.trim() || `REQ-${key.slice(2, 10)}`;
-    const deadline = (await chainNow()) + DEADLINE_SEC[fn];
+    const deadline = await deadlineOf(ctx, fn);
     const args = wirePay(key, token, to.address, amount, invoiceRef(ref), deadline);
     await preflight(client, ctx.gov, ctx.vault, fn, [key, TOKENS[token], to.address, amount, args.ref, deadline] as VaultArgs<typeof fn>);
 
@@ -148,7 +158,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const human = `${fromUnits(token, amount)} ${token} to ${to.name}`;
     const next =
       fn === "payLarge"
-        ? `${human} is above the fast cap: it goes on-chain with a 24h veto window, then the owner releases it`
+        ? `${human} is above the fast cap: it goes on-chain with a veto window of ${formatTimeLock(await timeLockOf(ctx))}, then the owner releases it`
         : `${human} needs one approver`;
     return { request, fn, next };
   }
@@ -164,7 +174,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const token = tokenSymbol(i.token);
     const amount = toUnits(token, i.amount);
     const to = await supplierAddress(ctx, i.to);
-    const deadline = (await chainNow()) + DEADLINE_SEC.agentAutoPay;
+    const deadline = await deadlineOf(ctx, "agentAutoPay");
     const args = wirePay(key, token, to.address, amount, invoiceRef(i.invoice), deadline);
     await preflight(client, ctx.gov, ctx.vault, "agentAutoPay", [key, TOKENS[token], to.address, amount, args.ref, deadline]);
 
@@ -187,7 +197,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const amountIn = toUnits(tIn, i.amountIn);
     const pool = pickPool(tIn, tOut);
     const fn = isAgent ? "agentSwap" : "swap";
-    const deadline = (await chainNow()) + DEADLINE_SEC[fn];
+    const deadline = await deadlineOf(ctx, fn);
     // Simulating a staff swap now only checks caps, pool and budget: the price is re-checked at execution (slippage + oracle floor).
     await preflight(client, ctx.gov, ctx.vault, fn, [key, pool.key, pool.zeroForOne, amountIn, deadline]);
 
@@ -228,7 +238,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     return cancel(ctx, p, req, "reject", reason);
   }
 
-  /** Veto (VETOER) = signed cancel of a payLarge inside its 24h window. */
+  /** Veto (VETOER) = signed cancel of a payLarge inside its time-lock window. */
   async function veto(actor: Actor, requestId: string, reason?: string): Promise<Accepted> {
     const ctx = await resolve(actor);
     const p = needRole(ctx, "VETOER");
@@ -249,7 +259,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   }
 
   // ------------------------------------------------------------ emergency
-  /** GUARDIAN pause: one signature, instant. Unpause is an owner request with a 24h delay. */
+  /** GUARDIAN pause: one signature, instant. Unpause is an owner request behind the account's time lock. */
   async function pause(actor: Actor, reason?: string): Promise<Accepted> {
     const ctx = await resolve(actor);
     const p = needRole(ctx, "GUARDIAN");
@@ -284,7 +294,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     return (await db.setRequestStatus(sql, req.id, "PENDING", { bloxTxId: s.txId, releaseAt: new Date(Number(rec.releaseTime) * 1000) }))!;
   }
 
-  /** After the 24h window: the owner's approveTimeLockExecution (payLarge, setters, unpause). The Indexer marks the outcome. */
+  /** After the time lock: the owner's approveTimeLockExecution (payLarge, setters, unpause). The Indexer marks the outcome. */
   async function releaseTx(actor: Actor, requestId: string): Promise<UnsignedTx> {
     const ctx = await resolve(actor);
     if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner releases");
@@ -302,14 +312,64 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     return unsignedCancel(ctx.gov, req.blox_tx_id);
   }
 
+  // ------------------------------------------------------------ time lock (owner, one passkey signature)
+  /**
+   * Step 1: build the TIMELOCK_UPDATE meta-tx for the owner's passkey. One period covers every delayed path;
+   * the change is instant and only affects requests made after it. Shortening it is flagged for an alert.
+   */
+  async function timeLockChange(actor: Actor, seconds: bigint, reason?: string) {
+    const ctx = await resolve(actor);
+    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner changes the time lock");
+    try {
+      checkTimeLock(seconds);
+    } catch {
+      throw new Rejected("BadTimeLock", "the time lock must be between 1 and 90 days");
+    }
+    const current = await timeLockOf(ctx);
+    if (current === seconds) throw new Rejected("NoChange", `the time lock is already ${formatTimeLock(current)}`);
+    const owner = ctx.business.owner_wallet as Address;
+    const prepared = await new Blox(client, ctx.gov).prepareNew(owner, timeLockUpdateCall(ctx.gov, seconds), TIME_LOCK_UPDATE_HANDLER);
+    const { key } = await newKey(ctx);
+    const change = { from: current.toString(), to: seconds.toString(), shortens: seconds < current };
+    const request = await record(ctx, { name: "owner", address: owner }, { businessId: ctx.business.id, requestKey: key, fn: "setTimeLock", requester: owner }, { reason, details: { timeLock: change, unsigned: toWire(prepared.unsigned) } });
+    return {
+      request,
+      digest: prepared.digest,
+      typedData: prepared.typedData,
+      next: `sign to change the time lock from ${formatTimeLock(current)} to ${formatTimeLock(seconds)}${change.shortens ? " (shorter: everyone is alerted)" : ""}`,
+    };
+  }
+
+  /** Step 2: the portal returns the passkey signature; we check it recovers to the owner and hand it to the Relayer. */
+  async function timeLockSubmit(actor: Actor, requestId: string, signature: Hex): Promise<Accepted> {
+    const ctx = await resolve(actor);
+    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner changes the time lock");
+    const req = await db.requestById(sql, requestId);
+    if (!req || req.business_id !== ctx.business.id || req.fn !== "setTimeLock") throw new Rejected("UnknownRequest", "no such time-lock change");
+    if (req.status !== "NEW") throw new Rejected("NotPending", `request is ${req.status.toLowerCase()}`);
+    const unsigned = fromWire<Parameters<Blox["finalize"]>[0]["unsigned"]>(req.details.unsigned as string);
+    let metaTx;
+    try {
+      metaTx = await new Blox(client, ctx.gov).finalize({ unsigned } as any, signature);
+    } catch {
+      throw new Rejected("BadSignature", "the signature is not the owner's for this change");
+    }
+    const change = req.details.timeLock as { from: string; to: string; shortens: boolean };
+    // The alert: Slack posts every *.signed time-lock audit event to the approvals channel; a shorter lock is flagged.
+    await db.audit(sql, { businessId: ctx.business.id, actor: "owner", action: change.shortens ? "timelock.shorten.signed" : "timelock.change.signed", source: "orchestrator", payload: { requestId, ...change } });
+    await deps.enqueue({ requestId, intent: { kind: "presigned", gov: ctx.gov, signer: `owner:${ctx.business.owner_wallet.toLowerCase()}`, op: "timeLockUpdate", metaTx } });
+    return { request: req, fn: "setTimeLock", next: `changing the time lock to ${formatTimeLock(BigInt(change.to))}` };
+  }
+
   // ------------------------------------------------------------ views (Slack home tab, MCP tools)
   async function overview(actor: Actor) {
     const ctx = await resolve(actor);
     const r = vaultReader(client, ctx.vault);
     const tokens = Object.keys(TOKENS) as TokenSymbol[];
-    const [paused, autoPayEnabled, rows] = await Promise.all([
+    const [paused, autoPayEnabled, timeLock, rows] = await Promise.all([
       r.paused(),
       r.autoPayEnabled(),
+      timeLockOf(ctx),
       Promise.all(
         tokens.map(async (t) => {
           const [balance, policy, spent] = await Promise.all([r.balance(t), r.policy(t), r.spentToday(KIND.PAY, t)]);
@@ -327,10 +387,10 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     ]);
     const suppliers = (await db.listSuppliers(sql, ctx.business.id)).map((s) => ({ name: s.name, address: s.address, autoPay: s.auto_pay }));
     const pending = (await db.openRequests(sql, ctx.business.id)).map(describe);
-    return { business: ctx.business.slug, vault: ctx.vault, paused, autoPayEnabled, tokens: rows, suppliers, pending };
+    return { business: ctx.business.slug, vault: ctx.vault, paused, autoPayEnabled, timeLock: { seconds: timeLock, text: formatTimeLock(timeLock) }, tokens: rows, suppliers, pending };
   }
 
-  return { resolve, requestPayment, autoPay, swap, approve, reject, veto, pause, ownerRequest, trackOwnerTx, releaseTx, ownerCancelTx, overview };
+  return { resolve, requestPayment, autoPay, swap, approve, reject, veto, pause, ownerRequest, trackOwnerTx, releaseTx, ownerCancelTx, timeLockChange, timeLockSubmit, overview };
 }
 export type Orchestrator = ReturnType<typeof createOrchestrator>;
 
