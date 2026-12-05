@@ -238,13 +238,17 @@ Setup per vault function:
 9. **Batch size.** The spec's single guard batch (≈12 registrations + whitelist entries) and single role batch (8 roles + wallets + gates) may hit `MAX_BATCH_SIZE`. Plan to split them. That costs extra passkey taps unless several batches are signed in one go (each signature is a separate nonce, so Arjun signs N payloads in order).
 10. **Version pinning.** Use `@bloxchain/sdk` and `@bloxchain/contracts` **major 2**, locked versions, with addresses read from the catalog JSON.
 
-### 7.4 Still to prove in a Base Sepolia spike (before vault code)
-- [ ] Mint BasicAccount on 84532 from a Privy embedded EOA (gas ~16.16M, passkey UX).
-- [ ] Can recovery also hold a broadcaster slot? Can a recovery wallet hold custom roles (GUARDIAN)?
-- [ ] `REGISTER_FUNCTION` for an external-target selector (`pay(...)`) + whitelist the vault + `executeWithTimeLock` end to end, including the right `handlerForSelectors` for each custom role.
-- [ ] Exact handler selector names and constants for meta approve and meta cancel on GuardController (v2 SDK).
-- [ ] `isGrantRevocable` on custom-registered schemas.
-- [ ] `MAX_BATCH_SIZE` value.
-- [ ] Privy server-wallet signature verifies on-chain (typed-data vs raw hash).
-- [ ] Signed cancel on a delayed request; a FAILED inner record decoded from `TxExecutionResult`.
-- [ ] Whitelisting a not-yet-deployed address (the CREATE2-predicted vault) before it exists.
+### 7.4 Base Sepolia spike results (5 Dec 2026, see `spike/README.md`)
+Account `0xd95e…e2c9`, vault `0x48Ae…1560` created through it.
+- [x] Mint BasicAccount on 84532 from an EOA: 16,156,001 gas. (Privy embedded EOA + passkey UX still to try in P7.)
+- [x] Recovery **can** be a broadcaster on-chain (the ≠ rule is a bloxchain.app UI check only). Added via owner request + owner-signed approval, no 24h wait. Recovery **can** hold a custom role (GUARDIAN) and paused the vault.
+- [x] `REGISTER_FUNCTION` for external selectors + whitelist + `executeWithTimeLock` / signed approve / `requestAndApproveExecution` end to end. Wiring: execution grant `handlerForSelectors=[self]` + gate on the handler `handlerForSelectors=[handler]`; broadcaster needs EXECUTE_META bits on each vault selector.
+- [x] Handler selectors (v2): approve-meta `0x532abced` (`approveTimeLockExecutionWithMetaTx`), cancel-meta `0x4420bbdc` (`cancelTimeLockExecutionWithMetaTx`), `requestAndApproveExecution` `0xde0df793`, `executeWithTimeLock` `0xe85b3c5e`.
+- [x] `isGrantRevocable` = **true** on our registered functions.
+- [x] `MAX_BATCH_SIZE` = 200. Real limit is gas: ~350–500k per action, so the full setup needs 2–3 owner-signed batches.
+- [ ] Privy server-wallet signature verifies on-chain → P5 (local-key EIP-712 signatures verified fine).
+- [x] Signed cancel on a delayed request works; FAILED inner record decodes from `TxExecutionResult` (`AboveFastCap()`).
+- [x] Whitelisting a not-yet-deployed (CREATE2-predicted) vault works.
+- [ ] Delayed approve after 24h: queued (txId 16), release with `spike/08-paylarge-release.ts` after 2026-12-06 13:14 UTC.
+
+**Corrections to 7.3 from the spike:** item 1 (Meera) — no spec change needed on-chain, she can be recovery + broadcaster (extra owner signature after deploy). Item 3 — removing vault grants also works (revocable), so agent cut-off has two levers. Item 9 — split by gas, not by `MAX_BATCH_SIZE`. New: `ROLES` constants in SDK 2.0.2 are double-encoded; `GAS_ENVELOPE.guardConfigBatch` is too small (FAILED with empty data = out of gas).

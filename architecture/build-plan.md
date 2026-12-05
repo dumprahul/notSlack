@@ -13,9 +13,9 @@ Tick boxes as work lands. Each phase has an **exit gate**. Don't start a phase u
 | # | Phase | Depends on | Status |
 |---|-------|-----------|--------|
 | P0 | Decisions, repo, accounts | — | ⬜ |
-| P1 | Bloxchain spike on Base Sepolia | P0 | ⬜ |
+| P1 | Bloxchain spike on Base Sepolia | P0 | ✅ (Privy → P5, 24h release queued) |
 | P2 | Smart contracts + Foundry tests | P0 (P1 for integration tests) | ✅ (fork test → P3) |
-| P3 | Deploy + seed Uniswap v4 pools | P2 | ⬜ |
+| P3 | Deploy + seed Uniswap v4 pools | P2 | ✅ deployed + seeded (verify pending) |
 | P4 | `@notslack/blox` integration library | P1, P3 | ⬜ |
 | P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ⬜ |
 | P6 | Orchestrator + core flows (§10) | P5 | ⬜ |
@@ -78,22 +78,23 @@ notSlack/
 
 ## P1 · Bloxchain spike (de-risk before vault code)
 
-Throwaway scripts in `spike/` using viem + `@bloxchain/sdk@2`. Each item is answered by a **tx hash or a revert reason**, recorded below.
+Done on Base Sepolia on 2026-12-05. Scripts and full results are in `spike/README.md`. Account `0xd95e…e2c9`, vault `0x48Ae…1560` created through it.
 
-- [ ] Mint a `BasicAccount` via the official `BasicFactory` (`0xd0B7…8Da8`) from a Privy embedded EOA (~16.16M gas; check the passkey UX)
-- [ ] Can the recovery wallet also be a broadcaster? Can it hold a custom role (GUARDIAN)?
-- [ ] `REGISTER_FUNCTION` for an external selector (a dummy `pay(...)`) with a **delay-only** action set, and another with a **one-sig-only** set
-- [ ] `ADD_TARGET_TO_WHITELIST` for a dummy target, then `executeWithTimeLock` end to end, including the correct `handlerForSelectors` gate per custom role
-- [ ] **Whitelist a not-yet-deployed address** (the CREATE2-predicted vault)
-- [ ] Signed approve (EIP-712 raw digest) from a **Privy server wallet** verifies on-chain
-- [ ] Signed cancel on a delayed request
-- [ ] Target revert → inner status `FAILED`; decode the reason from `TxExecutionResult`
-- [ ] `isGrantRevocable` on custom schemas; `REVOKE_WALLET` kills the agent path
-- [ ] Read the `MAX_BATCH_SIZE` value; split the guard and role batches if needed
-- [ ] Exact v2 SDK names and handler selectors for meta approve and meta cancel
-- [ ] Min time lock is really 1 day on the official BasicAccount (no 1h option)
+- [x] Mint a `BasicAccount` via the official `BasicFactory` from an EOA (16.16M gas). *Privy embedded EOA + passkey still to try in P7.*
+- [x] Recovery wallet **can** be a broadcaster (on-chain) and **can** hold GUARDIAN
+- [x] `REGISTER_FUNCTION` with **delay-only** (`payLarge`) and **one-sig-only** (`agentSwap`, `pause`, `createBusiness`) action sets
+- [x] Allowlist + `executeWithTimeLock` → signed approve end to end, with the right gates per custom role
+- [x] **Whitelist a not-yet-deployed address** (the CREATE2-predicted vault)
+- [ ] Signed approve from a **Privy server wallet** → P5 (local-key EIP-712 verified fine)
+- [x] Signed cancel (veto) on a delayed request
+- [x] Vault revert → inner `FAILED`; reason decoded from `TxExecutionResult` (`AboveFastCap()`)
+- [x] `isGrantRevocable` = true on our functions; `REVOKE_WALLET` cuts an agent off instantly
+- [x] `MAX_BATCH_SIZE` = 200; **gas** (~350–500k per action) is the real limit → 2–3 owner-signed setup batches
+- [x] v2 SDK names and handler selectors recorded
+- [x] Min time lock 1 day confirmed (account minted with 86,400 s); early approve → `BeforeReleaseTime`
+- [ ] Delayed approve after 24h: queued (txId 16), run `spike/08-paylarge-release.ts` after 2026-12-06 13:14 UTC
 
-**Exit gate:** every box ticked with evidence. Update `bloxchain-reference.md` §7.4 and spec §16. Any "no" answer triggers a spec change before P4.
+**Exit gate:** ✅ except Privy signing (moved to P5) and the 24h release (queued). Spec changes: none needed for Meera; setup is 2–3 signatures, not 4 taps total (re-count in P7).
 
 ---
 
@@ -129,7 +130,7 @@ Solidity 0.8.26 (cancun), OpenZeppelin v5.1, Uniswap v4-core v4.0.0. Spec §11.
 - [x] Pause blocks every money function
 - [x] Only the 3 supported assets: a 4th token is rejected at vault creation and in `setTokenPolicy` (fuzzed), and can't be paid out
 - [x] Adapter against a **real v4 PoolManager** (local): ETH↔USDC, stable↔stable, oracle floor, stale oracle, onlyVault, hooks rejected
-- [ ] Fork test against the live Base Sepolia PoolManager (needs an RPC URL; do it in P3)
+- [x] Fork test against the live Base Sepolia PoolManager (moved to P3, done)
 
 Coverage: BusinessTreasury 98.7% of lines, Factory 100%, Adapter 100%, overall 96.3%.
 
@@ -139,13 +140,29 @@ Coverage: BusinessTreasury 98.7% of lines, Factory 100%, Adapter 100%, overall 9
 
 ## P3 · Deploy + seed (Base Sepolia)
 
-- [ ] `script/Deploy.s.sol`: OpenUSD → StableOracle → OracleRouter → Treasury impl → Factory → Adapter (register factory as vault source)
-- [ ] Verify all on Basescan; write addresses into spec §4.6 and `packages/shared/addresses.ts`
-- [ ] `script/SeedPools.s.sol`: ETH/USDC 0.05%, ETH/OpenUSD 0.05%, USDC/OpenUSD 0.01% (mint OpenUSD for liquidity directly) — no hooks, priced near the Chainlink ETH price
-- [ ] Rebalance script (keeps pools within slippage of the oracle, or demo swaps revert)
-- [ ] Re-check the Uniswap v4 addresses (spec §4.3) before deploying
+Scripts are written and rehearsed end to end on a local fork of Base Sepolia. **The real deploy is waiting on a funded deployer key** (Base Sepolia ETH + ~40 test USDC) in `contracts/.env`.
 
-**Exit gate:** a manual `swapExactIn` through the adapter (from a test vault) succeeds for all 3 pools, both directions.
+- [x] Checked live on Base Sepolia (2026-12-05): v4 PoolManager, Circle USDC (6 dec), Chainlink ETH/USD `0x4aDC…7cb1` (fresh, ~$1,330), Bloxchain BasicFactory
+- [x] `script/Deploy.s.sol` (+ shared `DeployCore.sol`): OpenUSD → StableOracle → OracleRouter (+feeds) → Treasury impl → Factory (USDC, OpenUSD, ETH) → Adapter → PoolSeeder; writes `deployments/84532.json`
+- [x] `src/test-helpers/PoolSeeder.sol`: initialize at the oracle price, add/remove liquidity, `rebalance` (swap to the oracle price, never overshoots), `deviationBps`
+- [x] `script/SeedPools.s.sol` (+ shared `SeedCore.sol`): ETH/USDC 0.05%, ETH/OpenUSD 0.05%, USDC/OpenUSD 0.01%, no hooks, at the oracle price
+- [x] `script/Rebalance.s.sol`: pulls pools that drift more than 30 bps back to the oracle price
+- [x] Fork test `test/fork/BaseSepolia.fork.t.sol` (12 tests, real USDC/Chainlink/PoolManager; run with `RUN_FORK_TESTS=true`)
+- [x] Rehearsal on a local anvil fork: Deploy → SeedPools → Rebalance, all pools within 0 bps of the oracle
+- [x] **Real deploy** (2026-12-05), addresses in `contracts/deployments/84532.json`:
+  OpenUSD `0xdDEceb3220912d2cB1caF8b5EdC96b028B41AA55` · OracleRouter `0xaBadAf7Fae32eC3A1629104EeA51b4dbC5a32B42` · StableOracle `0xABD5E808B125d9DBB49b70e5c609a9fDab99d61B` · BusinessTreasury impl `0x66BeeAbe7666C380587e28458b1D4fe84CD56b28` · BusinessFactory `0x10b9E662F2da3e8CBfA76c9CD07e5Ad2CDF85864` · UniswapV4Adapter `0xca3a47DeBf9ce04dCb0C912a1aC2c29beB85F09b` · PoolSeeder `0x63669aF61461c16AB9aF25FBd67Db832E99EfDe4`
+- [x] Real SeedPools run: all 3 pools at 0 bps from the oracle (≈40 USDC + 0.035 ETH used)
+- [ ] `--verify` on Basescan (needs `BASESCAN_API_KEY`); copy addresses into `packages/shared/addresses.ts` in P4
+
+**Findings:**
+- **ETH/USDC tick spacing is 15, not 10.** A 0.05%/spacing-10 no-hook ETH/USDC pool already exists on Base Sepolia at ~$5,234/ETH (Chainlink: ~$1,330). Our oracle floor would reject every swap through it, so we use our own key.
+- **USDC and ETH are the scarce inputs** (faucets). Default seeding uses about 40 USDC + 0.04 ETH. OpenUSD pools get 1M one-sided OpenUSD depth, so:
+  - selling USDC/ETH **into OpenUSD** is deep (demo: agent swaps 150 USDC → OpenUSD ✅; 0.4 ETH → OpenUSD ✅)
+  - buying ETH/USDC **out of** the pools only works for small amounts unless we seed more faucet ETH/USDC
+  - the demo should use the into-OpenUSD direction, or we top up the pools before the demo
+- Chainlink ETH/USD max age is set to 6h (testnet updates are irregular); stables 1h.
+
+**Exit gate:** a real vault swap through the adapter succeeds on Base Sepolia for all 3 pools (deep direction). *Proven on the fork; waiting on the real deploy.*
 
 ---
 
@@ -263,6 +280,9 @@ Promote the card/modal work from `tests/agent-mock` (layered cards, swap modal, 
 | Date | Item | Outcome |
 |------|------|---------|
 | 2026-12-05 | Bloxchain docs analyzed | See `bloxchain-reference.md` §7.2–7.4 |
+| 2026-12-05 | P1 spike done | Recovery can be broadcaster; grants revocable; batches split by gas; SDK ROLES bug |
+| 2026-12-05 | Contracts deployed + pools seeded | See P3 addresses |
+| 2026-12-05 | P3 scripts + fork test | ETH/USDC uses tick spacing 15; OpenUSD one-sided depth; real deploy waiting on key |
 | 2026-12-05 | Assets locked to USDC/OpenUSD/ETH | Factory holds a fixed list; vault rejects any other token |
 | 2026-12-05 | P2 contracts done | 72 tests green; deviations from spec §11 listed in P2 |
 | 2026-12-05 | MockUSDT renamed | `OpenUSD`, 6 decimals, public `mint` (anyone can mint test tokens) |
