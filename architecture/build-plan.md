@@ -16,7 +16,7 @@ Tick boxes as work lands. Each phase has an **exit gate**. Don't start a phase u
 | P1 | Bloxchain spike on Base Sepolia | P0 | ✅ (Privy → P5, 24h release queued) |
 | P2 | Smart contracts + Foundry tests | P0 (P1 for integration tests) | ✅ (fork test → P3) |
 | P3 | Deploy + seed Uniswap v4 pools | P2 | ✅ deployed + seeded (verify pending) |
-| P4 | `@notslack/blox` integration library | P1, P3 | ⬜ |
+| P4 | `@notslack/blox` integration library | P1, P3 | ✅ live exit gate passed (readBack 69/69) |
 | P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ⬜ |
 | P6 | Orchestrator + core flows (§10) | P5 | ⬜ |
 | P7 | Portal onboarding (steps 1–9) | P4, P5 | ⬜ |
@@ -166,21 +166,27 @@ Scripts are written and rehearsed end to end on a local fork of Base Sepolia. **
 
 ---
 
-## P4 · `@notslack/blox` integration library
+## P4 · `@notslack/blox` integration library ✅
 
-Wraps the SDK (spec §12). Pure functions + viem clients; no business logic.
+Wraps the SDK (spec §12). Pure functions + viem clients; no business logic. Code: `packages/blox` (npm workspaces at the repo root). See its README.
 
-- [ ] Constants: addresses, role hashes, selectors (`SEL.pay`, …), `TxAction` enum
-- [ ] Action sets per vault function (§12.2): SIGNED, ONE_SIG, DELAY_ONLY
-- [ ] `buildGuardConfig(vault)` → `REGISTER_FUNCTION` + `ADD_TARGET_TO_WHITELIST` batches (split by `MAX_BATCH_SIZE`)
-- [ ] `buildRoleConfig(org)` → `CREATE_ROLE`, `ADD_WALLET`, `ADD_FUNCTION_TO_ROLE` (incl. **gates**)
-- [ ] `createVaultThroughGov` (§12.5)
-- [ ] Meta-tx builders: request+approve (one-sig), approve signed, cancel signed (veto), with EIP-712 digests for Privy raw signing
-- [ ] `executeWithTimeLock` request (payLarge, setters, unpause)
-- [ ] `readBack(gov, vault)` — verifies roles, gates, whitelist and vault policy before funding (§12.9)
-- [ ] `waitForTransactionAndAssertInner` used on every write; inner `FAILED` → typed error with decoded vault reason
+- [x] Constants: addresses, role hashes (keccak; SDK `ROLES` are double-encoded), selectors from the ABI, `TxAction`
+- [x] Action sets per function (§12.2): SIGNED, ONE_SIG, DELAY_ONLY for **all 15** governed functions (incl. `setAutoPay`, `setAdapter`, `setSwapParams`)
+- [x] `planGuardConfig` → `REGISTER_FUNCTION` + `ADD_TARGET_TO_WHITELIST`, diffed against chain, **split by gas** (not `MAX_BATCH_SIZE`)
+- [x] `planRoleConfig(org)` → `CREATE_ROLE`, `ADD_FUNCTION_TO_ROLE` (execution grants **and gates**), `ADD_WALLET`; refuses to widen a conflicting grant
+- [x] `createBusinessCall` + one-sig (§12.5), `buildInitConfig` with §7.1 defaults
+- [x] Meta-tx builders: `prepareNew` / `prepareExisting` return the raw EIP-712 digest + typed data for Privy; `finalize` verifies the signer
+- [x] `request` (`executeWithTimeLock`), `approveAfterDelay`, `cancelOnChain`
+- [x] `readBack` — 69 checks: account, guard, roles, permission matrix, vault policy
+- [x] `settle` on every write; inner `FAILED` → `InnerFailedError` with decoded vault error; empty data → `OutOfGasOrEmptyRevert`
+- [x] 13 unit tests (offline)
 
-**Exit gate:** an integration test on Base Sepolia runs onboarding steps 3, 4, 7 and 8 from a script and `readBack` passes.
+**Exit gate ✅ (5 Dec 2026):** `test/live/onboarding.ts` minted a fresh account and ran steps 3, 4, 7, 8 with only the library. `readBack` passed 69/69. Smoke: SIGNED pay COMPLETED, an over-cap pay FAILED and decoded as `AboveFastCap`, and an agent's pause was refused. 0xGov `0x527b…dF1e`, vault `0xd4c9…C6C7`.
+
+**Findings to carry forward:**
+- **Explicit outer gas on every executing tx.** `eth_estimateGas` sizes for outer success, and an inner out-of-gas doesn't revert the outer tx, so the first live guard batch went FAILED with empty data. Fixed in `outerGas()`. The P5 Relayer must never estimate these.
+- **Owner signs 6 times, not 4:** 2 guard batches, 3 role batches (62 actions at ~400k gas each), and createBusiness. P7 shows one review screen and signs the batches in sequence.
+- Not tested live yet: a separate `org.admin` (custom ADMIN_REQUESTER / LARGE_APPROVER roles), agentPay / agentAutoPay / swap flows, and the on-chain approve after 24h. Cover these in P6 / P10.
 
 ---
 
