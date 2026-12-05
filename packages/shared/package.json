@@ -1,0 +1,19 @@
+{
+  "name": "@notslack/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Wire format and service-to-service auth shared by notSlack services.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}
