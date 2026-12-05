@@ -3,7 +3,7 @@
 import { getAddress, isAddressEqual, type Address, type Hex } from "viem";
 import type { ReadClient } from "./constants.ts";
 import { TxAction as A } from "@bloxchain/sdk";
-import { HANDLER, TIME_LOCK_SEC, TOKENS, type TokenSymbol } from "./constants.ts";
+import { HANDLER, TIME_LOCK_SEC, TOKENS, formatTimeLock, type TokenSymbol } from "./constants.ts";
 import { ACTION_NAME, OP_TYPE, SEL, VAULT_FNS, actionsOf, bitmap, hasBit, type GovFn } from "./functions.ts";
 import { roleModel, type Org } from "./roles.ts";
 import { BloxReader, type RolePermission } from "./reader.ts";
@@ -57,6 +57,8 @@ export interface ReadBackInput {
   tokens?: TokenSymbol[];
   /** Reads go out as this wallet (default: org.owner). */
   readAs?: Address;
+  /** The time lock the business chose at onboarding (default 24h). */
+  timeLockSec?: bigint;
 }
 
 export async function readBack(client: ReadClient, i: ReadBackInput): Promise<ReadBackReport> {
@@ -71,7 +73,8 @@ export async function readBack(client: ReadClient, i: ReadBackInput): Promise<Re
   const missingB = i.org.broadcasters.filter((b) => !broadcasters.some((x) => eq(x, b)));
   add("account", "broadcasters", missingB.length === 0, `on-chain [${broadcasters.join(", ")}]${missingB.length ? ` missing [${missingB.join(", ")}]` : ""}`);
   add("account", "recovery", eq(recovery, i.org.recovery), recovery);
-  add("account", "time lock 24h", lock === TIME_LOCK_SEC, `${lock}s`);
+  const wantLock = i.timeLockSec ?? TIME_LOCK_SEC;
+  add("account", `time lock ${formatTimeLock(wantLock)}`, lock === wantLock, `${lock}s`);
 
   // ── guard: every function registered with exactly its action set; whitelist = only the expected target
   for (const fn of ["createBusiness", ...VAULT_FNS] as GovFn[]) {

@@ -81,8 +81,21 @@ export const BATCH_OPS = {
   role: RUNTIME_RBAC_OPERATION_TYPES.ROLE_CONFIG_BATCH as Hex,
 };
 
-/** Time lock for every notSlack account (spec §9 step 3). */
+/** Default time lock for a notSlack account (spec §9 step 3). One period for the whole account: every delayed path. */
 export const TIME_LOCK_SEC = 86_400n;
+/** Bloxchain BasicAccount bounds: 1 to 90 days. */
+export const TIME_LOCK_BOUNDS = { min: 86_400n, max: 90n * 86_400n } as const;
+/** Throws unless `sec` is a time lock Bloxchain accepts. */
+export function checkTimeLock(sec: bigint): bigint {
+  if (sec < TIME_LOCK_BOUNDS.min || sec > TIME_LOCK_BOUNDS.max) throw new RangeError(`time lock must be 1 to 90 days, got ${sec}s`);
+  return sec;
+}
+/** "86400" → "24h", "172800" → "2 days", "90000" → "25h". */
+export function formatTimeLock(sec: bigint): string {
+  if (sec % 86_400n === 0n && sec > 86_400n) return `${sec / 86_400n} days`;
+  if (sec % 3_600n === 0n) return `${sec / 3_600n}h`;
+  return `${sec}s`;
+}
 /** Signed meta-tx lifetimes. A signature can't be revoked before its deadline, so keep them short. */
 export const TTL = { human: 600n, agent: 300n } as const;
 

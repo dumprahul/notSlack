@@ -3,7 +3,7 @@
 import { type Address } from "viem";
 import type { ReadClient } from "./constants.ts";
 import { BasicFactory } from "@bloxchain/sdk";
-import { BLOX, CHAIN, TIME_LOCK_SEC } from "./constants.ts";
+import { BLOX, CHAIN, TIME_LOCK_SEC, checkTimeLock } from "./constants.ts";
 import type { Wallet } from "./flows.ts";
 
 export interface MintParams {
@@ -30,7 +30,7 @@ export async function mintAccount(client: ReadClient, owner: Wallet, p: MintPara
   const code = await client.getCode({ address: predicted });
   if (code && code !== "0x") throw new Error(`account index ${index} already minted at ${predicted}`);
   const res = await f.cloneBloxDeterministic(
-    { initialOwner: owner.account.address, broadcaster: p.broadcaster, recovery: p.recovery, timeLockPeriodSec: p.timeLockSec ?? TIME_LOCK_SEC, index },
+    { initialOwner: owner.account.address, broadcaster: p.broadcaster, recovery: p.recovery, timeLockPeriodSec: checkTimeLock(p.timeLockSec ?? TIME_LOCK_SEC), index },
     { from: owner.account.address },
   );
   const receipt = await client.waitForTransactionReceipt({ hash: res.hash });

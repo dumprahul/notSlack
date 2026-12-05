@@ -5,7 +5,7 @@ import type { Address, Hex } from "viem";
 import { BusinessFactoryAbi } from "./abi/BusinessFactory.ts";
 import { mintAccount } from "./account.ts";
 import { planGuardConfig, planRoleConfig } from "./config.ts";
-import { NOTSLACK, type ReadClient } from "./constants.ts";
+import { NOTSLACK, checkTimeLock, type ReadClient } from "./constants.ts";
 import { Blox, createBusinessCall, type DigestSigner, type Wallet } from "./flows.ts";
 import { BloxReader } from "./reader.ts";
 import { readBack, type ReadBackReport } from "./readback.ts";
@@ -33,6 +33,11 @@ export interface OnboardInput {
   setup: BusinessSetup;
   /** Account index for the owner (one owner can run several businesses). */
   index?: bigint;
+  /**
+   * One time lock for every delayed path (payLarge, setters, unpause, ownership transfer): 1 to 90 days, default 24h.
+   * Set at mint; changed later only with `timeLockUpdateCall` (owner signature, applies to new requests).
+   */
+  timeLockSec?: bigint;
   state?: OnboardState;
   save?: (s: OnboardState) => void;
   log?: (...a: unknown[]) => void;
@@ -40,6 +45,7 @@ export interface OnboardInput {
 
 export async function onboardBusiness(i: OnboardInput): Promise<{ gov: Address; vault: Address; report: ReadBackReport; state: OnboardState }> {
   const log = i.log ?? (() => {});
+  if (i.timeLockSec !== undefined) checkTimeLock(i.timeLockSec);
   const st: OnboardState = { ...(i.state ?? {}) };
   const save = (p: Partial<OnboardState>) => {
     Object.assign(st, p);
@@ -50,7 +56,7 @@ export async function onboardBusiness(i: OnboardInput): Promise<{ gov: Address; 
   // step 3: mint
   if (!st.gov) {
     log("step 3 · mint Bloxchain account");
-    const m = await mintAccount(i.client, i.ownerWallet, { broadcaster: i.org.broadcasters[0], recovery: i.org.recovery, index: i.index });
+    const m = await mintAccount(i.client, i.ownerWallet, { broadcaster: i.org.broadcasters[0], recovery: i.org.recovery, index: i.index, timeLockSec: i.timeLockSec });
     save({ gov: m.gov, mintTx: m.hash });
     log(`  0xGov ${m.gov} gas ${m.gasUsed}`);
   }
@@ -88,6 +94,6 @@ export async function onboardBusiness(i: OnboardInput): Promise<{ gov: Address; 
   }
 
   // step 9: read back
-  const report = await readBack(i.client, { gov, vault, factory: NOTSLACK.BusinessFactory, org: i.org });
+  const report = await readBack(i.client, { gov, vault, factory: NOTSLACK.BusinessFactory, org: i.org, timeLockSec: i.timeLockSec });
   return { gov, vault, report, state: st };
 }
