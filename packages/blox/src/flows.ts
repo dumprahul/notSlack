@@ -170,6 +170,12 @@ export class Blox {
   // ------------------------------------------------------------ on-chain steps (the wallet pays gas)
   /** On-chain request (REQUESTER / AI_AGENT for SIGNED fns; requester or admin for DELAY_ONLY). Returns the pending txId. */
   async request(requester: Wallet, call: GuardedCall): Promise<Settled & { txId: bigint }> {
+    const s = await this.done(await this.sendRequest(requester, call));
+    if (s.txId === undefined) throw new Error(`request ${s.hash} produced no txId`);
+    return s as Settled & { txId: bigint };
+  }
+  /** Same as `request` but returns the tx hash without waiting (the Relayer settles it). */
+  async sendRequest(requester: Wallet, call: GuardedCall): Promise<Hex> {
     const res = await this.guard(requester).executeWithTimeLock(
       call.target,
       call.value ?? 0n,
@@ -179,9 +185,7 @@ export class Blox {
       call.operationType,
       { from: requester.account.address },
     );
-    const s = await this.done(res.hash);
-    if (s.txId === undefined) throw new Error(`request ${res.hash} produced no txId`);
-    return s as Settled & { txId: bigint };
+    return res.hash;
   }
   /** On-chain approve after the time lock (LARGE_APPROVER / owner). Fails with BeforeReleaseTime if early. */
   async approveAfterDelay(approver: Wallet, txId: bigint, opts?: { allowFailed?: boolean }) {
