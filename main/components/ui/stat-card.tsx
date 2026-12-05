@@ -103,6 +103,7 @@ export function StatCard({
 
   /* number: counts up on mount, follows the scrubber afterwards */
   const fmt = useRef(format);
+  // eslint-disable-next-line react-hooks/refs -- keep latest formatter for the motion transform; safe idempotent write
   fmt.current = format;
   const shown = useMotionValue(anim ? 0 : value);
   const text = useTransform(shown, (v) => fmt.current(v));

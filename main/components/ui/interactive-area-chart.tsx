@@ -273,6 +273,7 @@ export function InteractiveAreaChart({
   };
 
   const shown = m.pts[hover ?? len - 1];
+  // eslint-disable-next-line react-hooks/refs -- last hovered index drives the tooltip anchor; render read is intentional
   const tipPt = m.pts[Math.min(lastHover.current, len - 1)];
   const delta = (shown.value - m.pts[0].value) / m.pts[0].value;
   const isNarrow = width > 0 && width < 380;

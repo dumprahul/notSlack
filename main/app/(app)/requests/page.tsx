@@ -41,8 +41,10 @@ function Countdown({ releaseAt }: { releaseAt?: string }) {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     if (!releaseAt) return;
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 60_000);
+    // client-only clock read; deferred to mount so static prerender is safe
+    const tick = () => setNow(Date.now());
+    tick();
+    const id = setInterval(tick, 60_000);
     return () => clearInterval(id);
   }, [releaseAt]);
 
