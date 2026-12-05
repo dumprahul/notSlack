@@ -106,14 +106,16 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     return { key, existing };
   }
 
-  async function supplierAddress(ctx: Ctx, to: string): Promise<{ address: Address; name: string }> {
+  /** Spec §6.4 / §13.3: agents name a supplier; they never type an address. Staff may paste one (the vault still requires a supplier). */
+  async function supplierAddress(ctx: Ctx, to: string): Promise<{ address: Address; name: string; autoPay: boolean }> {
     if (/^0x[0-9a-fA-F]{40}$/.test(to)) {
+      if (ctx.principal?.kind === "agent") throw new Rejected("AddressNotAllowed", "agents pick a supplier by name, never an address");
       const s = await db.supplierByAddress(sql, ctx.business.id, to);
-      return { address: to.toLowerCase() as Address, name: s?.name ?? to };
+      return { address: to.toLowerCase() as Address, name: s?.name ?? to, autoPay: s?.auto_pay ?? false };
     }
     const s = await db.supplierByName(sql, ctx.business.id, to);
     if (!s) throw new Rejected("UnknownSupplier", `no supplier called "${to}"`);
-    return { address: s.address as Address, name: s.name };
+    return { address: s.address as Address, name: s.name, autoPay: s.auto_pay };
   }
 
   async function record(ctx: Ctx, p: db.Principal | { name: string; address: string }, r: Parameters<typeof db.createRequest>[1], extra: { tokenOut?: string; reason?: string; details?: Record<string, unknown> }) {
@@ -174,6 +176,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const token = tokenSymbol(i.token);
     const amount = toUnits(token, i.amount);
     const to = await supplierAddress(ctx, i.to);
+    if (!to.autoPay) throw new Rejected("NotAutoPaySupplier", `${to.name} is not auto-pay eligible`);
     const deadline = await deadlineOf(ctx, "agentAutoPay");
     const args = wirePay(key, token, to.address, amount, invoiceRef(i.invoice), deadline);
     await preflight(client, ctx.gov, ctx.vault, "agentAutoPay", [key, TOKENS[token], to.address, amount, args.ref, deadline]);
@@ -372,20 +375,37 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       timeLockOf(ctx),
       Promise.all(
         tokens.map(async (t) => {
-          const [balance, policy, spent] = await Promise.all([r.balance(t), r.policy(t), r.spentToday(KIND.PAY, t)]);
+          const [balance, policy, ...spent] = await Promise.all([r.balance(t), r.policy(t), ...BUCKETS.map((b) => r.spentToday(b.kind, t))]);
+          const left = (limit: bigint, used: bigint) => fromUnits(t, limit > used ? limit - used : 0n);
+          // Spec §7.1 / §13.3 get_policy: per-token caps and what is left today in every budget.
           return {
             token: t,
             balance: fromUnits(t, balance),
             enabled: policy.enabled,
-            fastCap: fromUnits(t, policy.fastCap),
-            dailyLimit: fromUnits(t, policy.dailyLimit),
-            spentToday: fromUnits(t, spent),
-            leftToday: fromUnits(t, policy.dailyLimit > spent ? policy.dailyLimit - spent : 0n),
+            caps: {
+              pay: fromUnits(t, policy.fastCap),
+              agentPay: fromUnits(t, policy.agentCap),
+              autoPay: fromUnits(t, policy.autoCap),
+              swap: fromUnits(t, policy.swapCap),
+              agentSwap: fromUnits(t, policy.agentSwapCap),
+            },
+            leftToday: Object.fromEntries(BUCKETS.map((b, i) => [b.name, left(policy[b.limit] as bigint, spent[i])])) as Record<(typeof BUCKETS)[number]["name"], string>,
           };
         }),
       ),
     ]);
-    const suppliers = (await db.listSuppliers(sql, ctx.business.id)).map((s) => ({ name: s.name, address: s.address, autoPay: s.auto_pay }));
+    // Spec §13.3 list_suppliers: auto-pay suppliers show what is left of their monthly cap, per token.
+    const suppliers = await Promise.all(
+      (await db.listSuppliers(sql, ctx.business.id)).map(async (s) => {
+        const monthLeft: Record<string, string> = {};
+        if (s.auto_pay)
+          for (const t of tokens) {
+            const [cap, used] = await Promise.all([r.autoPayMonthlyCap(s.address as Address, t), r.autoPaidThisMonth(s.address as Address, t)]);
+            if (cap > 0n) monthLeft[t] = fromUnits(t, cap > used ? cap - used : 0n);
+          }
+        return { name: s.name, address: s.address, autoPay: s.auto_pay, monthLeft };
+      }),
+    );
     const pending = (await db.openRequests(sql, ctx.business.id)).map(describe);
     return { business: ctx.business.slug, vault: ctx.vault, paused, autoPayEnabled, timeLock: { seconds: timeLock, text: formatTimeLock(timeLock) }, tokens: rows, suppliers, pending };
   }
@@ -393,6 +413,15 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   return { resolve, requestPayment, autoPay, swap, approve, reject, veto, pause, ownerRequest, trackOwnerTx, releaseTx, ownerCancelTx, timeLockChange, timeLockSubmit, overview };
 }
 export type Orchestrator = ReturnType<typeof createOrchestrator>;
+
+/** The vault's daily budgets (KIND_* buckets) and which policy limit caps each one. */
+const BUCKETS = [
+  { name: "payments", kind: KIND.PAY, limit: "dailyLimit" },
+  { name: "agentPay", kind: KIND.AGENT, limit: "agentDailyLimit" },
+  { name: "autoPay", kind: KIND.AUTO, limit: "autoDailyLimit" },
+  { name: "swaps", kind: KIND.SWAP, limit: "dailySwapLimit" },
+  { name: "agentSwaps", kind: KIND.AGENT_SWAP, limit: "agentDailySwapLimit" },
+] as const;
 
 /** A request in plain fields (Slack card, MCP result). */
 export function describe(r: db.RequestRow) {

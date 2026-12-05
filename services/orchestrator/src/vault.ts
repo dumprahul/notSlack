@@ -19,6 +19,11 @@ export function vaultReader(client: ReadClient, vault: Address) {
     isSupplier: (a: Address) => read<boolean>("isSupplier", [a]),
     autoPayMonthlyCap: (a: Address, t: TokenSymbol) => read<bigint>("autoPayMonthlyCap", [a, TOKENS[t]]),
     invoicePaid: (ref: Hex) => read<boolean>("invoicePaid", [ref]),
+    /** Auto-paid to `a` in the vault's current 30-day month (the period its monthly cap uses). */
+    autoPaidThisMonth: async (a: Address, t: TokenSymbol) => {
+      const month = (await client.getBlock()).timestamp / (30n * 86_400n);
+      return read<bigint>("autoPaidInMonth", [a, TOKENS[t], month]);
+    },
   };
 }
 export type VaultReader = ReturnType<typeof vaultReader>;
