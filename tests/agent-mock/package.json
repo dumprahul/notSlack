@@ -1,0 +1,20 @@
+{
+  "name": "agent-mock",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Mock agent: LangGraph-style tool-calling + Slack confirm/approve UX, fake backend",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx app.ts"
+  },
+  "dependencies": {
+    "@langchain/core": "^0.3.40",
+    "@slack/bolt": "^4.2.0",
+    "dotenv": "^16.4.7",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
