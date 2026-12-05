@@ -1,0 +1,28 @@
+{
+  "name": "@notslack/relayer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Relayer (spec \u00a713.1): per-signer ordered queue, asks the Signer Service, broadcasts, drips gas.",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@bloxchain/sdk": "2.0.2",
+    "@notslack/blox": "0.1.0",
+    "@notslack/db": "0.1.0",
+    "@notslack/shared": "0.1.0",
+    "bullmq": "5.81.6",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}
