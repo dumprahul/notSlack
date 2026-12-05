@@ -73,16 +73,47 @@ async function handleUserText(
     return;
   }
 
-  // --- ACTION: render a premium card IMAGE + post the real buttons ---
+  // --- ACTION: premium card IMAGE + buttons, in ONE ordered message ---
   if (result.type === "needs_approval") {
     const tx = await createPayment(result.args);
     const { recipient, amount, token } = result.args;
 
-    // The image can't render a <@U..> mention as a name, so resolve a display
-    // name for the picture. Fall back to the raw token if lookup fails.
+    // Resolve <@U..> to a display name for the image (image can't render mentions).
     const recipientLabel = await resolveName(client, recipient);
 
-    // 1) render the card PNG and upload it to the channel
+    // Buttons block — always posted; the image goes ABOVE it when available.
+    const actionsBlock = {
+      type: "actions",
+      elements: [
+        {
+          type: "button",
+          text: { type: "plain_text", text: "Approve Payment", emoji: true },
+          style: "primary",
+          action_id: "approve_payment",
+          value: tx.id,
+          confirm: {
+            title: { type: "plain_text", text: "Confirm payment" },
+            text: {
+              type: "mrkdwn",
+              text: `Send *${amount.toLocaleString()} ${token}* to ${recipient}?`,
+            },
+            confirm: { type: "plain_text", text: "Approve Payment" },
+            deny: { type: "plain_text", text: "Cancel" },
+          },
+        },
+        {
+          type: "button",
+          text: { type: "plain_text", text: "Cancel", emoji: true },
+          style: "danger",
+          action_id: "reject_payment",
+          value: tx.id,
+        },
+      ],
+    };
+
+    // Try to render + upload the card, then get its public URL so we can embed
+    // it in an IMAGE block. One message = guaranteed order (image above buttons).
+    let imageUrl: string | undefined;
     try {
       const png = await renderPaymentCard({
         recipientLabel,
@@ -91,69 +122,44 @@ async function handleUserText(
         network: "Base",
         txId: tx.id,
       });
-      await client.filesUploadV2({
+      const up: any = await client.filesUploadV2({
         channel_id: channelId,
-        thread_ts: threadTs,
         filename: `payment-${tx.id}.png`,
         file: png,
-        initial_comment: `💸 Payment request — ${amount.toLocaleString()} ${token} to ${recipient}`,
       });
-      // filesUploadV2 resolves before Slack finishes placing the image in the
-      // channel; a short settle delay keeps the buttons visually BELOW the image.
-      await new Promise((r) => setTimeout(r, 800));
+      // Dig out the uploaded file's shareable URL from the response shape.
+      const file = up?.files?.[0]?.files?.[0] ?? up?.files?.[0] ?? up?.file;
+      imageUrl = file?.url_private ?? file?.permalink;
     } catch (err) {
-      console.error("card render/upload failed, continuing with buttons only:", err);
+      console.error("card render/upload failed, buttons only:", err);
     }
 
-    // 2) post the REAL Approve/Cancel buttons (an image can't be clickable)
-    await say({
-      thread_ts: threadTs,
-      text: result.preview,
-      blocks: [
-        {
-          type: "actions",
-          elements: [
-            {
-              type: "button",
-              text: { type: "plain_text", text: "Approve Payment", emoji: true },
-              style: "primary",
-              action_id: "approve_payment",
-              value: tx.id,
-              confirm: {
-                title: { type: "plain_text", text: "Confirm payment" },
-                text: {
-                  type: "mrkdwn",
-                  text: `Send *${amount.toLocaleString()} ${token}* to ${recipient}?`,
-                },
-                confirm: { type: "plain_text", text: "Approve Payment" },
-                deny: { type: "plain_text", text: "Cancel" },
-              },
-            },
-            {
-              type: "button",
-              text: { type: "plain_text", text: "Cancel", emoji: true },
-              style: "danger",
-              action_id: "reject_payment",
-              value: tx.id,
-            },
-          ],
-        },
-      ],
-    });
+    const blocks: any[] = [];
+    if (imageUrl) {
+      blocks.push({
+        type: "image",
+        image_url: imageUrl,
+        alt_text: `Payment request: ${amount} ${token} to ${recipientLabel}`,
+      });
+    }
+    blocks.push(actionsBlock);
+
+    await say({ thread_ts: threadTs, text: result.preview, blocks });
   }
 }
 
 // Resolve a <@U...> mention (or plain string) to a human display name.
 async function resolveName(client: any, recipient: string): Promise<string> {
-  const m = recipient.match(/^<@([A-Z0-9]+)>$/i);
+  const m = recipient.match(/<@([A-Z0-9]+)>/i); // tolerate surrounding text
   if (!m) return recipient; // not a mention token — use as-is
   try {
     const res = await client.users.info({ user: m[1] });
     const p = res.user?.profile;
-    return (
-      p?.display_name || p?.real_name || res.user?.name || recipient
-    ).replace(/^@?/, "@");
-  } catch {
+    const name = p?.display_name || p?.real_name || res.user?.real_name || res.user?.name;
+    if (!name) return recipient;
+    return name.startsWith("@") ? name : `@${name}`;
+  } catch (err) {
+    console.error("resolveName failed (need users:read scope?):", (err as any)?.data?.error ?? err);
     return recipient;
   }
 }
