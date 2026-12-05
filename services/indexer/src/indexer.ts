@@ -12,6 +12,8 @@ import * as db from "@notslack/db";
 export interface StatusUpdate {
   requestId: string;
   businessId: string;
+  /** Vault function or account op (pay, payLarge, setTimeLock …): Slack picks the card from it. */
+  fn: string;
   status: "COMPLETED" | "FAILED" | "CANCELLED";
   txId: bigint;
   txHash: Hex;
@@ -61,7 +63,7 @@ export function createIndexer(deps: IndexerDeps) {
         await db.recordExecution(deps.sql, { requestId: req.id, txHash, block, innerStatus: o.statusName, error });
         const updated = await db.setRequestStatus(deps.sql, req.id, o.statusName as StatusUpdate["status"], { bloxTxId: o.txId, error: error ?? null });
         if (!updated) continue;
-        const u: StatusUpdate = { requestId: req.id, businessId: business.id, status: o.statusName as StatusUpdate["status"], txId: o.txId, txHash, error };
+        const u: StatusUpdate = { requestId: req.id, businessId: business.id, fn: req.fn, status: o.statusName as StatusUpdate["status"], txId: o.txId, txHash, error };
         await db.audit(deps.sql, { businessId: business.id, actor: "indexer", action: `indexer.${o.statusName.toLowerCase()}`, source: "indexer", payload: u });
         updates.push(u);
       }

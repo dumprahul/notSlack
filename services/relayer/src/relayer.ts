@@ -1,6 +1,7 @@
 // Relayer core: one job = one intent for one request. Per signer, strictly one at a time.
 //   request   → drip gas to the requester, Signer sends executeWithTimeLock from their wallet, we settle → PENDING (txId, releaseAt)
 //   approve / cancel / one_sig → Signer returns a signed meta-tx, we broadcast with the BROADCASTER key → APPROVING
+//   presigned → a meta-tx the owner already signed with a passkey (time-lock change); the Orchestrator verified it, we broadcast
 // Terminal statuses (COMPLETED / FAILED / CANCELLED) are written only by the Indexer, from chain events.
 import { formatEther, parseEther, type Address, type Hex } from "viem";
 import { GuardController } from "@bloxchain/sdk";
@@ -13,7 +14,7 @@ import { KeyedMutex } from "./mutex.ts";
 export interface RelayJob {
   requestId: string;
   /** Exactly what the Signer Service accepts (see services/signer/src/intents.ts). */
-  intent: { kind: "approve" | "cancel" | "one_sig" | "request"; gov: Address; signer: string; [k: string]: unknown };
+  intent: { kind: "approve" | "cancel" | "one_sig" | "request" | "presigned"; gov: Address; signer: string; [k: string]: unknown };
 }
 
 type SignResult =
@@ -35,6 +36,7 @@ const ACTION: Record<string, string> = {
   approve: "SIGN_META_APPROVE",
   cancel: "SIGN_META_CANCEL",
   one_sig: "SIGN_META_REQUEST_AND_APPROVE",
+  presigned: "SIGN_META_REQUEST_AND_APPROVE",
 };
 
 export function createRelayer(deps: RelayerDeps) {
@@ -72,12 +74,17 @@ export function createRelayer(deps: RelayerDeps) {
         return { hash: r.hash, txId: s.txId };
       }
 
-      const r = await sign(job.intent);
+      const r =
+        job.intent.kind === "presigned"
+          ? await presigned(job.intent, req.business_id)
+          : await sign(job.intent);
       if (r.kind !== "meta") throw new Error("signer returned a tx for a meta intent");
       await db.recordApproval(deps.sql, { requestId: req.id, signer: r.signer, action: ACTION[job.intent.kind], sigHash: r.sigHash });
       const blox = new Blox(deps.client, gov);
       const hash =
-        job.intent.kind === "approve"
+        job.intent.kind === "presigned"
+          ? await blox.sendTimeLockUpdate(deps.broadcaster, r.metaTx)
+          : job.intent.kind === "approve"
           ? await blox.sendApprove(deps.broadcaster, r.metaTx)
           : job.intent.kind === "cancel"
             ? await blox.sendCancel(deps.broadcaster, r.metaTx)
@@ -86,7 +93,7 @@ export function createRelayer(deps: RelayerDeps) {
       await db.setRequestStatus(deps.sql, req.id, "APPROVING");
       // Wait for inclusion so the next op for this signer sees the consumed nonce. FAILED is the Indexer's to record.
       const s = await settle(deps.client, gov, hash, { allowFailed: true });
-      if (job.intent.kind === "one_sig" && s.txId !== undefined && req.blox_tx_id === null) {
+      if ((job.intent.kind === "one_sig" || job.intent.kind === "presigned") && s.txId !== undefined && req.blox_tx_id === null) {
         await db.setRequestStatus(deps.sql, req.id, "APPROVING", { bloxTxId: s.txId });
       }
       await db.audit(deps.sql, {
@@ -98,6 +105,17 @@ export function createRelayer(deps: RelayerDeps) {
       });
       return { hash, txId: s.txId };
     });
+  }
+
+  /** An owner-signed meta-tx. Only time-lock updates are accepted this way, and only signed by the account owner. */
+  async function presigned(intent: RelayJob["intent"], businessId: string): Promise<SignResult> {
+    if (intent.op !== "timeLockUpdate") throw new Error(`unsupported presigned op ${String(intent.op)}`);
+    const metaTx = intent.metaTx as MetaTransaction;
+    const signer = metaTx.params.signer as Address;
+    const business = await db.businessById(deps.sql, businessId);
+    if (!business || signer.toLowerCase() !== business.owner_wallet.toLowerCase() || `owner:${signer.toLowerCase()}` !== intent.signer)
+      throw new Error("presigned meta-tx is not signed by this business's owner");
+    return { kind: "meta", signer, metaTx, sigHash: metaTx.message as Hex };
   }
 
   /** Called when a job has used up its retries. */
