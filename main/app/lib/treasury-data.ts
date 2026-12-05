@@ -65,8 +65,11 @@ export const BALANCES: Balance[] = [
 export const TREASURY_USD = BALANCES.reduce((s, b) => s + b.usd, 0);
 
 // Net-flow series for the tracking chart (UTC ms, value in USD).
+// Anchored to a fixed epoch (not Date.now()) so it's deterministic and safe
+// to compute during static prerender; spacing is what the chart cares about.
+const CHART_ANCHOR = Date.UTC(2026, 11, 6); // 2026-12-06
 export function flowSeries(days: number, start: number, drift: number, vol: number, seed = 7) {
-  const now = Date.now();
+  const now = CHART_ANCHOR;
   const day = 86_400_000;
   let v = start;
   let s = seed;

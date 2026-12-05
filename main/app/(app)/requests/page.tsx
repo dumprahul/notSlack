@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppTopbar } from "../../components/app/AppTopbar";
 import { REQUESTS, type TreasuryRequest, type RequestStatus } from "../../lib/treasury-data";
 import {
@@ -38,8 +38,17 @@ function StatusChip({ status }: { status: RequestStatus }) {
 }
 
 function Countdown({ releaseAt }: { releaseAt?: string }) {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    if (!releaseAt) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, [releaseAt]);
+
   if (!releaseAt) return <span className="text-ink-subtle">—</span>;
-  const ms = new Date(releaseAt).getTime() - Date.now();
+  if (now === null) return <span className="text-ink-subtle">—</span>;
+  const ms = new Date(releaseAt).getTime() - now;
   if (ms <= 0) return <span className="text-[#15803d]">Ready to release</span>;
   const h = Math.floor(ms / 3_600_000);
   const m = Math.floor((ms % 3_600_000) / 60_000);
