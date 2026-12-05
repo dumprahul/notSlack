@@ -98,6 +98,9 @@ async function handleUserText(
         file: png,
         initial_comment: `💸 Payment request — ${amount.toLocaleString()} ${token} to ${recipient}`,
       });
+      // filesUploadV2 resolves before Slack finishes placing the image in the
+      // channel; a short settle delay keeps the buttons visually BELOW the image.
+      await new Promise((r) => setTimeout(r, 800));
     } catch (err) {
       console.error("card render/upload failed, continuing with buttons only:", err);
     }
