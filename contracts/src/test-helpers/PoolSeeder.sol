@@ -16,7 +16,7 @@ import {FullMath} from "v4-core/libraries/FullMath.sol";
 import {OracleRouter} from "../oracle/OracleRouter.sol";
 
 /// @title PoolSeeder
-/// @notice TESTNET ONLY. Creates and funds our own no-hook v4 pools at the oracle price, and pushes a
+/// @notice TESTNET ONLY. Creates and funds our own v4 pools (plain or TreasuryGuardHook) at the oracle price, and pushes a
 ///         drifted pool back to the oracle price. Each caller's liquidity is tracked under its own salt,
 ///         so only the caller who added a position can remove it.
 contract PoolSeeder is IUnlockCallback {
@@ -50,7 +50,6 @@ contract PoolSeeder is IUnlockCallback {
     event Rebalanced(PoolId indexed poolId, uint160 fromSqrtPriceX96, uint160 toSqrtPriceX96, uint256 amountIn);
 
     error NotPoolManager();
-    error HooksNotAllowed();
     error ZeroLiquidity();
 
     constructor(IPoolManager poolManager_, OracleRouter oracle_) {
@@ -115,7 +114,6 @@ contract PoolSeeder is IUnlockCallback {
         payable
         returns (uint128 liquidity)
     {
-        if (address(key.hooks) != address(0)) revert HooksNotAllowed();
         uint160 price = currentSqrtPriceX96(key);
         if (price == 0) {
             price = oracleSqrtPriceX96(key);

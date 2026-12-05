@@ -12,6 +12,8 @@ import {IUniswapV4Adapter} from "./interfaces/IUniswapV4Adapter.sol";
 
 interface IAssetRegistry {
     function isSupportedAsset(address asset) external view returns (bool);
+    /// @notice The one v4 hook (TreasuryGuardHook) whose pools vaults may allow, or address(0).
+    function approvedHook() external view returns (address);
 }
 
 /// @title BusinessTreasury
@@ -345,10 +347,10 @@ contract BusinessTreasury is Initializable, ReentrancyGuardTransient {
         address tOut = _tokenOut(key, zeroForOne);
         uint256 before = _balance(tOut);
         if (tIn == ETH) {
-            amountOut = adapter.swapExactIn{value: amountIn}(key, zeroForOne, amountIn, maxSlippageBps);
+            amountOut = adapter.swapExactIn{value: amountIn}(key, zeroForOne, amountIn, maxSlippageBps, byAgent);
         } else {
             IERC20(tIn).forceApprove(address(adapter), amountIn);
-            amountOut = adapter.swapExactIn(key, zeroForOne, amountIn, maxSlippageBps);
+            amountOut = adapter.swapExactIn(key, zeroForOne, amountIn, maxSlippageBps, byAgent);
             IERC20(tIn).forceApprove(address(adapter), 0);
         }
         // Output must really have come back to the vault.
@@ -453,7 +455,9 @@ contract BusinessTreasury is Initializable, ReentrancyGuardTransient {
     }
 
     function _setPool(PoolKey calldata key, bool staff, bool agent) internal {
-        if (address(key.hooks) != address(0)) revert BadConfig(); // no-hook pools only
+        // No-hook pools, or pools guarded by the factory's approved TreasuryGuardHook. Nothing else.
+        address hook = address(key.hooks);
+        if (hook != address(0) && hook != IAssetRegistry(factory).approvedHook()) revert BadConfig();
         PoolId id = key.toId();
         allowedPool[id] = staff;
         agentPool[id] = agent;

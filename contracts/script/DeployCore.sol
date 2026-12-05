@@ -2,18 +2,23 @@
 pragma solidity 0.8.26;
 
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
+import {Hooks} from "v4-core/libraries/Hooks.sol";
 import {AggregatorV3Interface} from "../src/interfaces/AggregatorV3Interface.sol";
+import {IUsdPriceOracle} from "../src/interfaces/IUsdPriceOracle.sol";
 import {BusinessTreasury} from "../src/BusinessTreasury.sol";
 import {BusinessFactory} from "../src/BusinessFactory.sol";
 import {UniswapV4Adapter, IVaultRegistry} from "../src/UniswapV4Adapter.sol";
+import {TreasuryGuardHook} from "../src/TreasuryGuardHook.sol";
 import {OracleRouter} from "../src/oracle/OracleRouter.sol";
 import {StableOracle} from "../src/oracle/StableOracle.sol";
 import {OpenUSD} from "../src/test-helpers/OpenUSD.sol";
 import {PoolSeeder} from "../src/test-helpers/PoolSeeder.sol";
+import {HookMiner} from "./HookMiner.sol";
 
-/// @notice Deployment logic shared by the Deploy script and the fork test.
-///         Order: OpenUSD → StableOracle → OracleRouter (+feeds) → Treasury impl → Factory (USDC, OpenUSD, ETH)
-///         → Adapter → PoolSeeder.
+/// @notice Deployment logic shared by the Deploy scripts and the fork tests.
+///         Full order: OpenUSD → StableOracle → OracleRouter (+feeds) → guard stack.
+///         Guard stack: Treasury impl → TreasuryGuardHook (CREATE2, mined address) → Factory (assets + hook)
+///         → Adapter → PoolSeeder → hook.wire(adapter, seeder).
 abstract contract DeployCore {
     struct Params {
         address usdc;
@@ -21,7 +26,15 @@ abstract contract DeployCore {
         address ethUsdFeed;
         uint32 ethMaxStaleness;
         uint32 stableMaxStaleness;
-        address oracleOwner; // must be the account sending these txs (it calls setFeed)
+        address oracleOwner; // must be the account sending these txs (it calls setFeed and hook.wire)
+    }
+
+    /// @notice Guard hook limits. Immutable once deployed (a change = a new hook + new factory).
+    struct GuardParams {
+        address create2Deployer; // forge's CREATE2 factory when broadcasting, the test contract in tests
+        uint16 maxDeviationBps;
+        uint256 maxSwapUsd; // 1e18 = $1
+        uint32 agentCooldownSec;
     }
 
     struct Deployment {
@@ -32,9 +45,21 @@ abstract contract DeployCore {
         BusinessFactory factory;
         UniswapV4Adapter adapter;
         PoolSeeder seeder;
+        TreasuryGuardHook guardHook;
     }
 
-    function _deployAll(Params memory p) internal returns (Deployment memory d) {
+    uint160 internal constant GUARD_FLAGS = Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG;
+
+    function _defaultGuard(address create2Deployer) internal pure returns (GuardParams memory) {
+        return GuardParams({
+            create2Deployer: create2Deployer,
+            maxDeviationBps: 150, // pool must be within 1.5% of Chainlink before a vault swap
+            maxSwapUsd: 250_000e18, // one swap never moves more than $250k, whatever the vault's caps say
+            agentCooldownSec: 60 // at most one agent swap per vault per minute
+        });
+    }
+
+    function _deployAll(Params memory p, GuardParams memory g) internal returns (Deployment memory d) {
         d.openUSD = new OpenUSD();
         d.stableOracle = new StableOracle();
 
@@ -43,17 +68,43 @@ abstract contract DeployCore {
         d.oracleRouter.setFeed(p.usdc, d.stableOracle, 6, p.stableMaxStaleness);
         d.oracleRouter.setFeed(address(d.openUSD), d.stableOracle, 6, p.stableMaxStaleness);
 
+        _deployGuardStack(d, p, g);
+    }
+
+    /// @dev Everything that depends on the hook, on top of an existing OpenUSD + OracleRouter.
+    function _deployGuardStack(Deployment memory d, Params memory p, GuardParams memory g) internal {
         d.treasuryImpl = new BusinessTreasury();
+
+        bytes memory args = abi.encode(
+            IPoolManager(p.poolManager),
+            IUsdPriceOracle(address(d.oracleRouter)),
+            p.oracleOwner,
+            g.maxDeviationBps,
+            g.maxSwapUsd,
+            g.agentCooldownSec
+        );
+        (address predicted, bytes32 salt) =
+            HookMiner.find(g.create2Deployer, GUARD_FLAGS, abi.encodePacked(type(TreasuryGuardHook).creationCode, args), 0);
+        d.guardHook = new TreasuryGuardHook{salt: salt}(
+            IPoolManager(p.poolManager),
+            IUsdPriceOracle(address(d.oracleRouter)),
+            p.oracleOwner,
+            g.maxDeviationBps,
+            g.maxSwapUsd,
+            g.agentCooldownSec
+        );
+        require(address(d.guardHook) == predicted, "hook address mismatch");
 
         address[] memory assets = new address[](3);
         assets[0] = p.usdc;
         assets[1] = address(d.openUSD);
         assets[2] = address(0); // native ETH
-        d.factory = new BusinessFactory(address(d.treasuryImpl), assets);
+        d.factory = new BusinessFactory(address(d.treasuryImpl), assets, address(d.guardHook));
 
         d.adapter = new UniswapV4Adapter(
             IPoolManager(p.poolManager), d.oracleRouter, IVaultRegistry(address(d.factory))
         );
         d.seeder = new PoolSeeder(IPoolManager(p.poolManager), d.oracleRouter);
+        d.guardHook.wire(address(d.adapter), address(d.seeder));
     }
 }

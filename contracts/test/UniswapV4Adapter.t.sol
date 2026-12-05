@@ -58,7 +58,7 @@ contract UniswapV4AdapterTest is Test {
         assets[0] = address(usdc);
         assets[1] = address(ousd);
         assets[2] = ETH;
-        factory = new BusinessFactory(address(new BusinessTreasury()), assets);
+        factory = new BusinessFactory(address(new BusinessTreasury()), assets, address(0));
         adapter = new UniswapV4Adapter(manager, router, IVaultRegistry(address(factory)));
 
         ethUsdc = PoolKey(Currency.wrap(ETH), Currency.wrap(address(usdc)), 500, 10, IHooks(address(0)));
@@ -189,22 +189,23 @@ contract UniswapV4AdapterTest is Test {
     function test_onlyVaultCanCall() public {
         vm.deal(address(this), 1 ether);
         vm.expectRevert(UniswapV4Adapter.NotVault.selector);
-        adapter.swapExactIn{value: 0.1 ether}(ethUsdc, true, 0.1 ether, 50);
+        adapter.swapExactIn{value: 0.1 ether}(ethUsdc, true, 0.1 ether, 50, false);
     }
 
+    /// @dev This factory approves no hook, so any hook pool is refused.
     function test_rejectsHookPool() public {
         PoolKey memory k = ethUsdc;
         k.hooks = IHooks(address(0xBEEF));
         vm.deal(address(vault), 1 ether);
         vm.prank(address(vault));
         vm.expectRevert(UniswapV4Adapter.HooksNotAllowed.selector);
-        adapter.swapExactIn{value: 0.1 ether}(k, true, 0.1 ether, 50);
+        adapter.swapExactIn{value: 0.1 ether}(k, true, 0.1 ether, 50, false);
     }
 
     function test_rejectsExcessiveSlippage() public {
         vm.prank(address(vault));
         vm.expectRevert(UniswapV4Adapter.SlippageTooHigh.selector);
-        adapter.swapExactIn(ethUsdc, false, 1e6, 1_001);
+        adapter.swapExactIn(ethUsdc, false, 1e6, 1_001, false);
     }
 
     function test_onlyPoolManagerCallback() public {

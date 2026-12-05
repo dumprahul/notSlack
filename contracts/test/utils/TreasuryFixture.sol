@@ -41,7 +41,7 @@ abstract contract TreasuryFixture is Test {
         adapter = new MockAdapter();
         vm.deal(address(adapter), 1_000 ether);
         impl = new BusinessTreasury();
-        factory = new BusinessFactory(address(impl), _assets());
+        factory = new BusinessFactory(address(impl), _assets(), address(0));
 
         ethUsdc = _key(ETH, address(usdc), 500, 10);
         ethOusd = _key(ETH, address(ousd), 500, 10);

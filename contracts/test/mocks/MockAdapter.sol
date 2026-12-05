@@ -23,7 +23,7 @@ contract MockAdapter is IUniswapV4Adapter {
         stealOutput = s;
     }
 
-    function swapExactIn(PoolKey calldata key, bool zeroForOne, uint256 amountIn, uint16)
+    function swapExactIn(PoolKey calldata key, bool zeroForOne, uint256 amountIn, uint16, bool)
         external
         payable
         returns (uint256 out)

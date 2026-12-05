@@ -10,6 +10,9 @@ import {BusinessTreasury} from "./BusinessTreasury.sol";
 ///         so only that account can create its own vault.
 contract BusinessFactory {
     address public immutable implementation;
+    /// @notice The one Uniswap v4 hook (TreasuryGuardHook) vaults may trade through; address(0) = none.
+    ///         Fixed at deploy, like the asset list.
+    address public immutable approvedHook;
 
     /// @notice The only assets any vault from this factory may ever enable (spec §4.2:
     ///         USDC, OpenUSD, native ETH = address(0)). Fixed at deploy; there is no setter.
@@ -27,9 +30,10 @@ contract BusinessFactory {
     error BadBusinessId();
     error BadAssetList();
 
-    constructor(address implementation_, address[] memory supportedAssets_) {
+    constructor(address implementation_, address[] memory supportedAssets_, address approvedHook_) {
         if (supportedAssets_.length == 0) revert BadAssetList();
         implementation = implementation_;
+        approvedHook = approvedHook_;
         for (uint256 i; i < supportedAssets_.length; ++i) {
             address a = supportedAssets_[i];
             if (isSupportedAsset[a]) revert BadAssetList(); // no duplicates

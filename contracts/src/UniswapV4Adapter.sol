@@ -10,11 +10,14 @@ import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
 import {TickMath} from "v4-core/libraries/TickMath.sol";
+import {CustomRevert} from "v4-core/libraries/CustomRevert.sol";
 import {IUniswapV4Adapter} from "./interfaces/IUniswapV4Adapter.sol";
 import {IPriceOracle} from "./interfaces/IPriceOracle.sol";
 
 interface IVaultRegistry {
     function isVault(address) external view returns (bool);
+    /// @notice The one v4 hook vaults may trade through (TreasuryGuardHook), or address(0) for none.
+    function approvedHook() external view returns (address);
 }
 
 /// @title UniswapV4Adapter
@@ -23,6 +26,9 @@ interface IVaultRegistry {
 ///         - Typed parameters only; never raw router calldata.
 ///         - Computes its own price floor from the oracle, so a stale or agent-supplied price can't hurt.
 ///         - Native ETH is currency address(0). Output always goes back to the calling vault.
+///         - Hook pools: only the factory's approved hook (TreasuryGuardHook). The adapter tells it which vault
+///           is trading and whether an agent asked (hookData), and re-throws the hook's own error unwrapped,
+///           so callers see e.g. PriceDeviation instead of v4's generic WrappedError.
 contract UniswapV4Adapter is IUniswapV4Adapter, IUnlockCallback, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 
@@ -37,6 +43,7 @@ contract UniswapV4Adapter is IUniswapV4Adapter, IUnlockCallback, ReentrancyGuard
         PoolKey key;
         bool zeroForOne;
         uint256 amountIn;
+        bytes hookData;
     }
 
     event SwapExecuted(
@@ -63,14 +70,15 @@ contract UniswapV4Adapter is IUniswapV4Adapter, IUnlockCallback, ReentrancyGuard
     }
 
     /// @inheritdoc IUniswapV4Adapter
-    function swapExactIn(PoolKey calldata key, bool zeroForOne, uint256 amountIn, uint16 maxSlippageBps)
+    function swapExactIn(PoolKey calldata key, bool zeroForOne, uint256 amountIn, uint16 maxSlippageBps, bool byAgent)
         external
         payable
         onlyVault
         nonReentrant
         returns (uint256 amountOut)
     {
-        if (address(key.hooks) != address(0)) revert HooksNotAllowed();
+        address hook = address(key.hooks);
+        if (hook != address(0) && hook != factory.approvedHook()) revert HooksNotAllowed();
         if (maxSlippageBps > MAX_SLIPPAGE_BPS) revert SlippageTooHigh();
 
         address tIn = Currency.unwrap(zeroForOne ? key.currency0 : key.currency1);
@@ -87,9 +95,8 @@ contract UniswapV4Adapter is IUniswapV4Adapter, IUnlockCallback, ReentrancyGuard
         uint256 fair = oracle.quote(tIn, tOut, amountIn);
         uint256 minOut = fair * (10_000 - maxSlippageBps) / 10_000;
 
-        (uint256 spent, uint256 out) =
-            abi.decode(poolManager.unlock(abi.encode(CallbackData(key, zeroForOne, amountIn))), (uint256, uint256));
-        amountOut = out;
+        uint256 spent;
+        (spent, amountOut) = _execute(key, zeroForOne, amountIn, byAgent);
         if (amountOut < minOut) revert BelowOracleFloor(amountOut, minOut);
 
         _send(tOut, msg.sender, amountOut);
@@ -110,7 +117,7 @@ contract UniswapV4Adapter is IUniswapV4Adapter, IUnlockCallback, ReentrancyGuard
                 amountSpecified: -int256(d.amountIn), // negative = exact input
                 sqrtPriceLimitX96: d.zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
             }),
-            ""
+            d.hookData
         );
 
         (int128 inDelta, int128 outDelta) =
@@ -131,6 +138,38 @@ contract UniswapV4Adapter is IUniswapV4Adapter, IUnlockCallback, ReentrancyGuard
         poolManager.take(cOut, address(this), out);
 
         return abi.encode(spent, out);
+    }
+
+    /// @dev Swap through the PoolManager. Hook pools get (vault, byAgent) as hookData.
+    function _execute(PoolKey calldata key, bool zeroForOne, uint256 amountIn, bool byAgent)
+        internal
+        returns (uint256 spent, uint256 out)
+    {
+        address hook = address(key.hooks);
+        bytes memory hookData = hook == address(0) ? bytes("") : abi.encode(msg.sender, byAgent);
+        (spent, out) = abi.decode(_unlock(hook, CallbackData(key, zeroForOne, amountIn, hookData)), (uint256, uint256));
+    }
+
+    /// @dev PoolManager.unlock, re-throwing a guard-hook refusal as the hook's own error.
+    ///      v4 wraps hook reverts as WrappedError(hook, selector, reason, details); we surface `reason`.
+    function _unlock(address hook, CallbackData memory d) internal returns (bytes memory) {
+        try poolManager.unlock(abi.encode(d)) returns (bytes memory r) {
+            return r;
+        } catch (bytes memory err) {
+            if (hook != address(0) && err.length >= 4 && bytes4(err) == CustomRevert.WrappedError.selector) {
+                bytes memory body = new bytes(err.length - 4);
+                for (uint256 i; i < body.length; ++i) body[i] = err[i + 4];
+                (address target,, bytes memory reason,) = abi.decode(body, (address, bytes4, bytes, bytes));
+                if (target == hook && reason.length >= 4) _bubble(reason);
+            }
+            _bubble(err);
+        }
+    }
+
+    function _bubble(bytes memory err) internal pure {
+        assembly ("memory-safe") {
+            revert(add(err, 0x20), mload(err))
+        }
     }
 
     function _send(address token, address to, uint256 amount) internal {

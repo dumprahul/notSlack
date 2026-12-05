@@ -62,7 +62,7 @@ contract BusinessFactoryTest is TreasuryFixture {
 
     function test_constructorRejectsEmptyList() public {
         vm.expectRevert(BusinessFactory.BadAssetList.selector);
-        new BusinessFactory(address(impl), new address[](0));
+        new BusinessFactory(address(impl), new address[](0), address(0));
     }
 
     function test_constructorRejectsDuplicates() public {
@@ -70,7 +70,7 @@ contract BusinessFactoryTest is TreasuryFixture {
         a[0] = address(usdc);
         a[1] = address(usdc);
         vm.expectRevert(BusinessFactory.BadAssetList.selector);
-        new BusinessFactory(address(impl), a);
+        new BusinessFactory(address(impl), a, address(0));
     }
 
     function test_createBusinessRejectsUnsupportedAsset() public {
