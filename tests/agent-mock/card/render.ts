@@ -1,0 +1,23 @@
+/**
+ * card/render.ts — turn the HTML card into a PNG Buffer.
+ *
+ * Uses node-html-to-image (headless Chromium). We render with a transparent
+ * background and size the viewport to the card, so the PNG crops tight.
+ */
+
+import nodeHtmlToImage from "node-html-to-image";
+import { paymentCardHtml, type CardData } from "./template.js";
+
+export async function renderPaymentCard(data: CardData): Promise<Buffer> {
+  const image = (await nodeHtmlToImage({
+    html: paymentCardHtml(data),
+    type: "png",
+    transparent: true,
+    puppeteerArgs: {
+      // --no-sandbox is needed in many local/CI environments
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+      defaultViewport: { width: 680, height: 360, deviceScaleFactor: 2 },
+    },
+  })) as Buffer;
+  return image;
+}

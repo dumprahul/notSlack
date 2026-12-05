@@ -11,6 +11,7 @@
     "@langchain/core": "^0.3.40",
     "@slack/bolt": "^4.2.0",
     "dotenv": "^16.4.7",
+    "node-html-to-image": "^6.2.0",
     "zod": "^3.24.1"
   },
   "devDependencies": {

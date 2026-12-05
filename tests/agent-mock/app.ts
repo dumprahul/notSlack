@@ -15,6 +15,7 @@ const { App } = boltPkg;
 
 import { runAgent, approveAction, rejectAction } from "./agent/graph.js";
 import { createPayment } from "./backend/treasury.js";
+import { renderPaymentCard } from "./card/render.js";
 
 const { SLACK_BOT_TOKEN, SLACK_APP_TOKEN } = process.env;
 if (!SLACK_BOT_TOKEN || !SLACK_APP_TOKEN) {
@@ -34,11 +35,16 @@ const app = new App({
 // ---------------------------------------------------------------------------
 // Shared: run the agent on some text, then render the result into Slack.
 // Used by BOTH the @mention handler (channels) and the DM handler.
-//   `say` posts the reply; `threadTs` threads it (channels) or is undefined (DMs).
+//   say      -> posts a reply
+//   client   -> Slack web client (needed to upload the card image + resolve names)
+//   channelId-> where to upload the image file
+//   threadTs -> threads the reply (channels) or undefined (DMs)
 // ---------------------------------------------------------------------------
 async function handleUserText(
   text: string,
   say: (msg: any) => Promise<any>,
+  client: any,
+  channelId: string,
   threadTs?: string
 ) {
   const result = await runAgent(text);
@@ -67,42 +73,40 @@ async function handleUserText(
     return;
   }
 
-  // --- ACTION: create pending tx + show Approve/Reject card ---
+  // --- ACTION: render a premium card IMAGE + post the real buttons ---
   if (result.type === "needs_approval") {
-    // create the pending tx now so the buttons have an id to act on
     const tx = await createPayment(result.args);
     const { recipient, amount, token } = result.args;
+
+    // The image can't render a <@U..> mention as a name, so resolve a display
+    // name for the picture. Fall back to the raw token if lookup fails.
+    const recipientLabel = await resolveName(client, recipient);
+
+    // 1) render the card PNG and upload it to the channel
+    try {
+      const png = await renderPaymentCard({
+        recipientLabel,
+        amount,
+        token,
+        network: "Base",
+        txId: tx.id,
+      });
+      await client.filesUploadV2({
+        channel_id: channelId,
+        thread_ts: threadTs,
+        filename: `payment-${tx.id}.png`,
+        file: png,
+        initial_comment: `💸 Payment request — ${amount.toLocaleString()} ${token} to ${recipient}`,
+      });
+    } catch (err) {
+      console.error("card render/upload failed, continuing with buttons only:", err);
+    }
+
+    // 2) post the REAL Approve/Cancel buttons (an image can't be clickable)
     await say({
       thread_ts: threadTs,
-      text: result.preview, // fallback for notifications / screen readers
+      text: result.preview,
       blocks: [
-        {
-          type: "header",
-          text: { type: "plain_text", text: "💸 Payment Request", emoji: true },
-        },
-        {
-          type: "section",
-          fields: [
-            { type: "mrkdwn", text: "*From*" },
-            { type: "mrkdwn", text: "*To*" },
-            { type: "mrkdwn", text: "🏦 Treasury" },
-            { type: "mrkdwn", text: `${recipient}` },
-            { type: "mrkdwn", text: "*Amount*" },
-            { type: "mrkdwn", text: "*Network*" },
-            { type: "mrkdwn", text: `*${amount.toLocaleString()} ${token}*` },
-            { type: "mrkdwn", text: "Base" },
-          ],
-        },
-        {
-          type: "context",
-          elements: [
-            {
-              type: "mrkdwn",
-              text: `⛽ Gas sponsored · ⚡ ~2s · 🧪 mock · \`${tx.id}\``,
-            },
-          ],
-        },
-        { type: "divider" },
         {
           type: "actions",
           elements: [
@@ -111,7 +115,7 @@ async function handleUserText(
               text: { type: "plain_text", text: "Approve Payment", emoji: true },
               style: "primary",
               action_id: "approve_payment",
-              value: tx.id, // <- carry the tx id to the button handler
+              value: tx.id,
               confirm: {
                 title: { type: "plain_text", text: "Confirm payment" },
                 text: {
@@ -136,27 +140,40 @@ async function handleUserText(
   }
 }
 
+// Resolve a <@U...> mention (or plain string) to a human display name.
+async function resolveName(client: any, recipient: string): Promise<string> {
+  const m = recipient.match(/^<@([A-Z0-9]+)>$/i);
+  if (!m) return recipient; // not a mention token — use as-is
+  try {
+    const res = await client.users.info({ user: m[1] });
+    const p = res.user?.profile;
+    return (
+      p?.display_name || p?.real_name || res.user?.name || recipient
+    ).replace(/^@?/, "@");
+  } catch {
+    return recipient;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // @mention in a channel -> run the agent (reply threaded)
 // ---------------------------------------------------------------------------
-app.event("app_mention", async ({ event, say }) => {
+app.event("app_mention", async ({ event, say, client }) => {
   const text = event.text ?? "";
   console.log("📣 mention:", text);
-  await handleUserText(text, say, event.ts);
+  await handleUserText(text, say, client, event.channel, event.ts);
 });
 
 // ---------------------------------------------------------------------------
 // Direct message to the bot -> run the agent (no @mention needed, no thread)
-// Only react to real user DMs: channel_type "im", and ignore the bot's own
-// messages / edits / other subtypes (which have a `subtype` or `bot_id`).
 // ---------------------------------------------------------------------------
-app.message(async ({ message, say }) => {
+app.message(async ({ message, say, client }) => {
   const m = message as any;
   if (m.channel_type !== "im") return; // DMs only
   if (m.subtype || m.bot_id) return; // ignore non-user / bot messages
   const text = m.text ?? "";
   console.log("💬 DM:", text);
-  await handleUserText(text, say);
+  await handleUserText(text, say, client, m.channel);
 });
 
 
