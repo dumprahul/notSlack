@@ -220,7 +220,7 @@ export function ConfigSettings({ config, setConfig }: Props) {
         </div>
         <div className="space-y-5">
           <TokensSection {...p("tokens")} />
-          <TeamSection {...p("team")} />
+          <TeamSection config={config} setConfig={setConfig} mode="settings" />
           <AgentsSection {...p("agents")} />
           <PlatformValues />
         </div>

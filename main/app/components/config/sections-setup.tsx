@@ -54,13 +54,19 @@ export function SlackSection({ config, setConfig, mode, readOnly, card }: Sectio
 
 /* --------------------------- §8 Team and roles ---------------------------- */
 
-export function TeamSection({ mode, card }: SectionProps) {
+export function TeamSection({ mode }: SectionProps) {
   // demo: derived counts from the seeded members
   const count = (code: RoleCode) => MEMBERS.filter((m) => m.roles.includes(code)).length;
   const missing = ROLE_CATALOG.filter((r) => (r.code === "FAST_APPROVER" || r.code === "VETOER" || r.code === "GUARDIAN") && count(r.code) === 0);
 
   return (
-    <SectionCard title="Team and roles" desc="Pick people from Slack and tick roles. A wallet is created for each automatically. Changes take effect immediately after the owner signs." {...card}>
+    <SectionCard title="Team and roles" desc="Pick people from Slack and tick roles. A wallet is created for each automatically. Changes take effect immediately after the owner signs.">
+      {/* members come from Slack user IDs — managing them is gated on Slack
+          being connected (doc §2: Slack before Team), so this stays read-only. */}
+      <div className="flex items-center gap-2 border-b border-hairline bg-[#faf9f8] px-5 py-2.5 text-[12px] text-ink-muted">
+        <MessageSquare className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
+        Connect Slack to add or remove people — wallets are created from Slack user IDs.
+      </div>
       <div className="divide-y divide-hairline/70">
         {ROLE_CATALOG.map((r) => {
           const n = count(r.code);
