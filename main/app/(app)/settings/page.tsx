@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AppTopbar } from "../../components/app/AppTopbar";
 import { BUSINESS } from "../../lib/treasury-data";
-import { SlidersHorizontal, ArrowRight, LogOut, Bell, Moon, Globe } from "lucide-react";
+import { useConfigured, setConfigured } from "../../lib/config-state";
+import { SlidersHorizontal, ArrowRight, LogOut, Bell, Moon, Globe, RotateCcw } from "lucide-react";
 
 function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return <section className={`rounded-xl border border-hairline bg-white ${className}`}>{children}</section>;
@@ -41,6 +43,8 @@ function PrefRow({ icon, label, hint, children }: { icon: React.ReactNode; label
 }
 
 export default function SettingsPage() {
+  const router = useRouter();
+  const configured = useConfigured();
   const [notify, setNotify] = useState({ approvals: true, veto: true, agentFyi: false, digest: true });
   const [darkPref, setDarkPref] = useState(false);
 
@@ -129,6 +133,32 @@ export default function SettingsPage() {
             </div>
             <button className="flex items-center gap-1.5 rounded-lg border border-hairline px-3.5 py-2 text-[13px] text-ink-muted hover:border-[#b91c1c]/40 hover:text-[#b91c1c]">
               <LogOut className="h-3.5 w-3.5" /> Sign out
+            </button>
+          </div>
+        </Card>
+
+        {/* demo-only: return to the unconfigured first-run state */}
+        <Card className="border-dashed p-5">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
+                <RotateCcw className="h-4 w-4 text-ink-subtle" /> Reset demo
+              </h2>
+              <p className="mt-1 text-[13px] text-ink-muted">
+                {configured
+                  ? "Clear the configured state and return the business to first-run onboarding."
+                  : "Business is currently unconfigured — open Configurations to run the setup wizard."}
+              </p>
+            </div>
+            <button
+              onClick={() => {
+                setConfigured(false);
+                router.push("/configure");
+              }}
+              disabled={!configured}
+              className="shrink-0 rounded-lg border border-hairline px-3.5 py-2 font-mono text-[12px] uppercase tracking-wide text-ink hover:border-ink disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Reset to onboarding
             </button>
           </div>
         </Card>
