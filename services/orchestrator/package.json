@@ -1,0 +1,29 @@
+{
+  "name": "@notslack/orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Orchestrator (spec \u00a75.2, \u00a710): validates requests, picks the vault function by actor + token + amount, pre-flights it as 0xGov, hands typed intents to the Relayer.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@notslack/blox": "0.1.0",
+    "@notslack/db": "0.1.0",
+    "@notslack/relayer": "0.1.0",
+    "@notslack/shared": "0.1.0",
+    "viem": "2.58.10",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "dotenv": "18.0.10",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}
