@@ -1,0 +1,363 @@
+// Orchestrator (spec §5.2, §10). Turns a request from Slack, an agent (MCP/API) or the owner portal into
+// exactly one vault call, checks it, records it, and hands a typed intent to the Relayer.
+//
+//   resolve actor → business + principal (active, right role)
+//   parse token/amount, supplier by name
+//   pick the vault function (pay / payLarge / agentPay / agentAutoPay / swap / agentSwap / pause)
+//   pre-flight the exact call as 0xGov: a vault revert is refused here with the vault's own reason
+//   create the request row + audit, enqueue the intent
+//
+// Owner actions (config setters, unpause, release after 24h, owner cancel) are passkey-signed in the portal:
+// the Orchestrator returns unsigned calldata and tracks the hash the portal reports.
+import { randomUUID } from "node:crypto";
+import { keccak256, toBytes, type Address, type Hex } from "viem";
+import { GuardController } from "@bloxchain/sdk";
+import {
+  CHAIN,
+  TOKENS,
+  requestId as toRequestId,
+  settle,
+  unsignedCancel,
+  unsignedRelease,
+  unsignedRequest,
+  vaultCall,
+  type ReadClient,
+  type TokenSymbol,
+  type UnsignedTx,
+  type VaultArgs,
+  type VaultFn,
+} from "@notslack/blox";
+import * as db from "@notslack/db";
+import type { RelayJob } from "@notslack/relayer";
+import { fromUnits, symbolOf, toUnits, tokenSymbol } from "./amounts.ts";
+import { Rejected } from "./errors.ts";
+import { APPROVABLE, DEADLINE_SEC, VETOABLE, pickPayFn, pickPool, type ActorKind } from "./policy.ts";
+import { KIND, preflight, vaultReader } from "./vault.ts";
+
+export type Actor =
+  | { kind: "slack"; teamId: string; userId: string }
+  | { kind: "agent"; apiKey: string }
+  /** The portal, after it verified the owner's passkey session for this business. */
+  | { kind: "owner"; businessId: string };
+
+export interface OrchestratorDeps {
+  sql: db.Sql;
+  client: ReadClient;
+  enqueue: (job: RelayJob) => Promise<unknown>;
+}
+
+export interface Accepted {
+  request: db.RequestRow;
+  fn: string;
+  /** What happens next, in words (Slack card / MCP result). */
+  next: string;
+}
+
+const OWNER_FNS = ["setTokenPolicy", "setRecipient", "setAutoPay", "setPool", "setSwapParams", "unpause"] as const;
+export type OwnerFn = (typeof OWNER_FNS)[number];
+
+export function createOrchestrator(deps: OrchestratorDeps) {
+  const { sql, client } = deps;
+
+  // ------------------------------------------------------------ who is asking
+  async function resolve(actor: Actor) {
+    let business: db.Business | undefined;
+    let principal: db.Principal | undefined;
+    if (actor.kind === "slack") {
+      business = await db.businessBySlack(sql, actor.teamId);
+      if (business) principal = await db.principalBySlack(sql, business.id, actor.userId);
+    } else if (actor.kind === "agent") {
+      principal = await db.agentByApiKey(sql, actor.apiKey);
+      if (principal) business = await db.businessById(sql, principal.business_id);
+    } else {
+      business = await db.businessById(sql, actor.businessId);
+    }
+    if (!business?.gov_account || !business.vault) throw new Rejected("NoBusiness", "this workspace has no treasury yet");
+    if (actor.kind !== "owner" && (!principal || principal.status !== "active")) throw new Rejected("NotAMember", "you are not set up on this treasury");
+    return { business, principal, gov: business.gov_account as Address, vault: business.vault as Address };
+  }
+  type Ctx = Awaited<ReturnType<typeof resolve>>;
+
+  function needRole(ctx: Ctx, role: string): db.Principal {
+    const p = ctx.principal;
+    if (!p || !p.roles.includes(role)) throw new Rejected("MissingRole", `needs the ${role} role`);
+    return p;
+  }
+  const kindOf = (p: db.Principal): ActorKind => p.kind;
+
+  // ------------------------------------------------------------ shared bits
+  const chainNow = async () => (await client.getBlock()).timestamp;
+  const invoiceRef = (ref: string): Hex => keccak256(toBytes(ref));
+
+  /** Same idempotency key → same request (a double-clicked button or retried MCP call makes one payment). */
+  async function newKey(ctx: Ctx, idempotencyKey?: string) {
+    const key = toRequestId(`${ctx.business.id}:${idempotencyKey ?? randomUUID()}`);
+    const existing = idempotencyKey ? await db.requestByKey(sql, ctx.business.id, key) : undefined;
+    return { key, existing };
+  }
+
+  async function supplierAddress(ctx: Ctx, to: string): Promise<{ address: Address; name: string }> {
+    if (/^0x[0-9a-fA-F]{40}$/.test(to)) {
+      const s = await db.supplierByAddress(sql, ctx.business.id, to);
+      return { address: to.toLowerCase() as Address, name: s?.name ?? to };
+    }
+    const s = await db.supplierByName(sql, ctx.business.id, to);
+    if (!s) throw new Rejected("UnknownSupplier", `no supplier called "${to}"`);
+    return { address: s.address as Address, name: s.name };
+  }
+
+  async function record(ctx: Ctx, p: db.Principal | { name: string; address: string }, r: Parameters<typeof db.createRequest>[1], extra: { tokenOut?: string; reason?: string; details?: Record<string, unknown> }) {
+    const req = await db.createRequest(sql, r);
+    if (extra.tokenOut || extra.reason || extra.details) await db.setRequestDetails(sql, req.id, extra);
+    await db.audit(sql, { businessId: ctx.business.id, actor: p.name, action: `${r.fn}.requested`, source: "orchestrator", payload: { requestId: req.id, ...r, ...extra } });
+    return (await db.requestById(sql, req.id))!;
+  }
+
+  const wirePay = (key: Hex, token: TokenSymbol, to: Address, amount: bigint, ref: Hex, deadline: bigint) => ({
+    requestKey: key,
+    token: TOKENS[token].toLowerCase(),
+    to: to.toLowerCase(),
+    amount,
+    ref,
+    deadline,
+  });
+
+  // ------------------------------------------------------------ payments
+  /** "Pay Acme 400 USDC for INV-2231". Staff → pay / payLarge by fastCap; agent → agentPay (a human approves). */
+  async function requestPayment(actor: Actor, i: { to: string; token: string; amount: string; ref?: string; reason?: string; idempotencyKey?: string }): Promise<Accepted> {
+    const ctx = await resolve(actor);
+    const p = ctx.principal!;
+    const kind = kindOf(p);
+    needRole(ctx, kind === "agent" ? "AI_AGENT" : "REQUESTER");
+    const { key, existing } = await newKey(ctx, i.idempotencyKey);
+    if (existing) return { request: existing, fn: existing.fn, next: "already requested" };
+
+    const token = tokenSymbol(i.token);
+    const amount = toUnits(token, i.amount);
+    const to = await supplierAddress(ctx, i.to);
+    const reader = vaultReader(client, ctx.vault);
+    const policy = await reader.policy(token);
+    const fn = pickPayFn(kind, amount, policy.fastCap);
+    const ref = i.ref?.trim() || `REQ-${key.slice(2, 10)}`;
+    const deadline = (await chainNow()) + DEADLINE_SEC[fn];
+    const args = wirePay(key, token, to.address, amount, invoiceRef(ref), deadline);
+    await preflight(client, ctx.gov, ctx.vault, fn, [key, TOKENS[token], to.address, amount, args.ref, deadline] as VaultArgs<typeof fn>);
+
+    const request = await record(ctx, p, { businessId: ctx.business.id, requestKey: key, fn, requester: p.address, token, amount, supplier: to.address, ref, deadline: new Date(Number(deadline) * 1000) }, { reason: i.reason, details: { supplierName: to.name, by: p.kind } });
+    await deps.enqueue({ requestId: request.id, intent: { kind: "request", gov: ctx.gov, signer: p.signer_ref, fn, args } });
+    const human = `${fromUnits(token, amount)} ${token} to ${to.name}`;
+    const next =
+      fn === "payLarge"
+        ? `${human} is above the fast cap: it goes on-chain with a 24h veto window, then the owner releases it`
+        : `${human} needs one approver`;
+    return { request, fn, next };
+  }
+
+  /** Agent auto-pay (one signature, no human): small, approved supplier, once per invoice, monthly cap. */
+  async function autoPay(actor: Actor, i: { to: string; token: string; amount: string; invoice: string; idempotencyKey?: string }): Promise<Accepted> {
+    const ctx = await resolve(actor);
+    const p = needRole(ctx, "AI_AGENT");
+    if (p.kind !== "agent") throw new Rejected("MissingRole", "auto-pay is for agents");
+    const { key, existing } = await newKey(ctx, i.idempotencyKey ?? `auto:${i.invoice}`);
+    if (existing) return { request: existing, fn: existing.fn, next: "already requested" };
+
+    const token = tokenSymbol(i.token);
+    const amount = toUnits(token, i.amount);
+    const to = await supplierAddress(ctx, i.to);
+    const deadline = (await chainNow()) + DEADLINE_SEC.agentAutoPay;
+    const args = wirePay(key, token, to.address, amount, invoiceRef(i.invoice), deadline);
+    await preflight(client, ctx.gov, ctx.vault, "agentAutoPay", [key, TOKENS[token], to.address, amount, args.ref, deadline]);
+
+    const request = await record(ctx, p, { businessId: ctx.business.id, requestKey: key, fn: "agentAutoPay", requester: p.address, token, amount, supplier: to.address, ref: i.invoice, deadline: new Date(Number(deadline) * 1000) }, { details: { supplierName: to.name, by: "agent" } });
+    await deps.enqueue({ requestId: request.id, intent: { kind: "one_sig", gov: ctx.gov, signer: p.signer_ref, fn: "agentAutoPay", args } });
+    return { request, fn: "agentAutoPay", next: `auto-paying ${fromUnits(token, amount)} ${token} to ${to.name}` };
+  }
+
+  // ------------------------------------------------------------ swaps
+  /** Staff → swap (one approver). Agent → agentSwap (one signature, small, agent-allowed pools only). */
+  async function swap(actor: Actor, i: { tokenIn: string; tokenOut: string; amountIn: string; reason?: string; idempotencyKey?: string }): Promise<Accepted> {
+    const ctx = await resolve(actor);
+    const p = ctx.principal!;
+    const isAgent = kindOf(p) === "agent";
+    needRole(ctx, isAgent ? "AI_AGENT" : "REQUESTER");
+    const { key, existing } = await newKey(ctx, i.idempotencyKey);
+    if (existing) return { request: existing, fn: existing.fn, next: "already requested" };
+
+    const tIn = tokenSymbol(i.tokenIn), tOut = tokenSymbol(i.tokenOut);
+    const amountIn = toUnits(tIn, i.amountIn);
+    const pool = pickPool(tIn, tOut);
+    const fn = isAgent ? "agentSwap" : "swap";
+    const deadline = (await chainNow()) + DEADLINE_SEC[fn];
+    // Simulating a staff swap now only checks caps, pool and budget: the price is re-checked at execution (slippage + oracle floor).
+    await preflight(client, ctx.gov, ctx.vault, fn, [key, pool.key, pool.zeroForOne, amountIn, deadline]);
+
+    const args = { requestKey: key, key: lowerKey(pool.key), zeroForOne: pool.zeroForOne, amountIn, deadline };
+    const request = await record(ctx, p, { businessId: ctx.business.id, requestKey: key, fn, requester: p.address, token: tIn, amount: amountIn, deadline: new Date(Number(deadline) * 1000) }, { tokenOut: tOut, reason: i.reason, details: { pool: pool.name, by: p.kind } });
+    await deps.enqueue({ requestId: request.id, intent: isAgent ? { kind: "one_sig", gov: ctx.gov, signer: p.signer_ref, fn, args } : { kind: "request", gov: ctx.gov, signer: p.signer_ref, fn, args } });
+    const human = `${fromUnits(tIn, amountIn)} ${tIn} → ${tOut}`;
+    return { request, fn, next: isAgent ? `swapping ${human}` : `${human} needs one approver` };
+  }
+
+  // ------------------------------------------------------------ decisions on a pending request
+  async function pendingOf(ctx: Ctx, requestId: string) {
+    const req = await db.requestById(sql, requestId);
+    if (!req || req.business_id !== ctx.business.id) throw new Rejected("UnknownRequest", "no such request");
+    if (req.status !== "PENDING" || req.blox_tx_id === null) throw new Rejected("NotPending", `request is ${req.status.toLowerCase()}`);
+    if (req.deadline && req.deadline.getTime() < Date.now()) throw new Rejected("Expired", "the request expired");
+    return req as db.RequestRow & { blox_tx_id: bigint };
+  }
+
+  /** One-click approve (FAST_APPROVER) of pay / agentPay / swap. Nobody approves their own request. */
+  async function approve(actor: Actor, requestId: string): Promise<Accepted> {
+    const ctx = await resolve(actor);
+    const p = needRole(ctx, "FAST_APPROVER");
+    const req = await pendingOf(ctx, requestId);
+    if (!APPROVABLE.has(req.fn)) throw new Rejected("NotApprovable", `${req.fn} is not approved this way`);
+    if (req.requester.toLowerCase() === p.address.toLowerCase()) throw new Rejected("SelfApproval", "you can't approve your own request");
+    await db.audit(sql, { businessId: ctx.business.id, actor: p.name, action: "approve.clicked", source: "orchestrator", payload: { requestId, txId: req.blox_tx_id } });
+    await deps.enqueue({ requestId, intent: { kind: "approve", gov: ctx.gov, signer: p.signer_ref, txId: req.blox_tx_id } });
+    return { request: req, fn: req.fn, next: "approving" };
+  }
+
+  /** Reject (FAST_APPROVER) = signed cancel of a signed-path request. */
+  async function reject(actor: Actor, requestId: string, reason?: string): Promise<Accepted> {
+    const ctx = await resolve(actor);
+    const p = needRole(ctx, "FAST_APPROVER");
+    const req = await pendingOf(ctx, requestId);
+    if (!APPROVABLE.has(req.fn)) throw new Rejected("NotApprovable", `${req.fn} is vetoed, not rejected`);
+    return cancel(ctx, p, req, "reject", reason);
+  }
+
+  /** Veto (VETOER) = signed cancel of a payLarge inside its 24h window. */
+  async function veto(actor: Actor, requestId: string, reason?: string): Promise<Accepted> {
+    const ctx = await resolve(actor);
+    const p = needRole(ctx, "VETOER");
+    const req = await pendingOf(ctx, requestId);
+    if (!VETOABLE.has(req.fn)) throw new Rejected("NotVetoable", `${req.fn} has no veto window`);
+    if (req.release_at && req.release_at.getTime() <= Date.now()) {
+      // Still cancellable on-chain until released, but say so: the owner may be releasing it right now.
+      await db.audit(sql, { businessId: ctx.business.id, actor: p.name, action: "veto.after_window", source: "orchestrator", payload: { requestId } });
+    }
+    return cancel(ctx, p, req, "veto", reason);
+  }
+
+  async function cancel(ctx: Ctx, p: db.Principal, req: db.RequestRow & { blox_tx_id: bigint }, what: "reject" | "veto", reason?: string): Promise<Accepted> {
+    if (reason) await db.setRequestDetails(sql, req.id, { details: { [`${what}Reason`]: reason, [`${what}By`]: p.name } });
+    await db.audit(sql, { businessId: ctx.business.id, actor: p.name, action: `${what}.clicked`, source: "orchestrator", payload: { requestId: req.id, txId: req.blox_tx_id, reason } });
+    await deps.enqueue({ requestId: req.id, intent: { kind: "cancel", gov: ctx.gov, signer: p.signer_ref, txId: req.blox_tx_id } });
+    return { request: req, fn: req.fn, next: what === "veto" ? "vetoing" : "rejecting" };
+  }
+
+  // ------------------------------------------------------------ emergency
+  /** GUARDIAN pause: one signature, instant. Unpause is an owner request with a 24h delay. */
+  async function pause(actor: Actor, reason?: string): Promise<Accepted> {
+    const ctx = await resolve(actor);
+    const p = needRole(ctx, "GUARDIAN");
+    await preflight(client, ctx.gov, ctx.vault, "pause", []);
+    const { key } = await newKey(ctx);
+    const request = await record(ctx, p, { businessId: ctx.business.id, requestKey: key, fn: "pause", requester: p.address }, { reason });
+    await deps.enqueue({ requestId: request.id, intent: { kind: "one_sig", gov: ctx.gov, signer: p.signer_ref, fn: "pause", args: {} } });
+    return { request, fn: "pause", next: "pausing the treasury" };
+  }
+
+  // ------------------------------------------------------------ owner (passkey in the portal)
+  /** A config change or unpause: returns the unsigned executeWithTimeLock for the owner's passkey. */
+  async function ownerRequest<F extends OwnerFn>(actor: Actor, fn: F, args: VaultArgs<F>, reason?: string): Promise<{ request: db.RequestRow; tx: UnsignedTx }> {
+    if (!(OWNER_FNS as readonly string[]).includes(fn)) throw new Rejected("NotOwnerFn", `${fn} is not an owner action`);
+    const ctx = await resolve(actor);
+    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner (passkey) changes settings");
+    const { key } = await newKey(ctx);
+    const request = await record(ctx, { name: "owner", address: ctx.business.owner_wallet }, { businessId: ctx.business.id, requestKey: key, fn, requester: ctx.business.owner_wallet }, { reason, details: { args: args as unknown as Record<string, unknown> } });
+    return { request, tx: unsignedRequest(ctx.gov, vaultCall(ctx.vault, fn as VaultFn, args as any)) };
+  }
+
+  /** The portal reports the hash it broadcast; we wait for the record and mark PENDING (txId, releaseAt). */
+  async function trackOwnerTx(actor: Actor, requestId: string, hash: Hex): Promise<db.RequestRow> {
+    const ctx = await resolve(actor);
+    const req = await db.requestById(sql, requestId);
+    if (!req || req.business_id !== ctx.business.id) throw new Rejected("UnknownRequest", "no such request");
+    await db.setRequestStatus(sql, req.id, "REQUESTED");
+    const s = await settle(client, ctx.gov, hash);
+    if (s.txId === undefined) throw new Error(`owner tx ${hash} created no Bloxchain record`);
+    const rec = await new GuardController(client as any, undefined, ctx.gov, CHAIN).getTransaction(s.txId, ctx.business.owner_wallet as Address);
+    await db.audit(sql, { businessId: ctx.business.id, actor: "owner", action: `owner.request.${req.fn}`, source: "orchestrator", payload: { requestId, hash, txId: s.txId } });
+    return (await db.setRequestStatus(sql, req.id, "PENDING", { bloxTxId: s.txId, releaseAt: new Date(Number(rec.releaseTime) * 1000) }))!;
+  }
+
+  /** After the 24h window: the owner's approveTimeLockExecution (payLarge, setters, unpause). The Indexer marks the outcome. */
+  async function releaseTx(actor: Actor, requestId: string): Promise<UnsignedTx> {
+    const ctx = await resolve(actor);
+    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner releases");
+    const req = await pendingOf(ctx, requestId);
+    if (req.release_at && req.release_at.getTime() > Date.now()) throw new Rejected("BeforeReleaseTime", `the veto window ends ${req.release_at.toISOString()}`);
+    const rec = await new GuardController(client as any, undefined, ctx.gov, CHAIN).getTransaction(req.blox_tx_id, ctx.business.owner_wallet as Address);
+    return unsignedRelease(ctx.gov, req.blox_tx_id, BigInt(rec.params.gasLimit));
+  }
+
+  /** Owner cancels one of their own pending time-locked requests (a setter they changed their mind on). */
+  async function ownerCancelTx(actor: Actor, requestId: string): Promise<UnsignedTx> {
+    const ctx = await resolve(actor);
+    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner");
+    const req = await pendingOf(ctx, requestId);
+    return unsignedCancel(ctx.gov, req.blox_tx_id);
+  }
+
+  // ------------------------------------------------------------ views (Slack home tab, MCP tools)
+  async function overview(actor: Actor) {
+    const ctx = await resolve(actor);
+    const r = vaultReader(client, ctx.vault);
+    const tokens = Object.keys(TOKENS) as TokenSymbol[];
+    const [paused, autoPayEnabled, rows] = await Promise.all([
+      r.paused(),
+      r.autoPayEnabled(),
+      Promise.all(
+        tokens.map(async (t) => {
+          const [balance, policy, spent] = await Promise.all([r.balance(t), r.policy(t), r.spentToday(KIND.PAY, t)]);
+          return {
+            token: t,
+            balance: fromUnits(t, balance),
+            enabled: policy.enabled,
+            fastCap: fromUnits(t, policy.fastCap),
+            dailyLimit: fromUnits(t, policy.dailyLimit),
+            spentToday: fromUnits(t, spent),
+            leftToday: fromUnits(t, policy.dailyLimit > spent ? policy.dailyLimit - spent : 0n),
+          };
+        }),
+      ),
+    ]);
+    const suppliers = (await db.listSuppliers(sql, ctx.business.id)).map((s) => ({ name: s.name, address: s.address, autoPay: s.auto_pay }));
+    const pending = (await db.openRequests(sql, ctx.business.id)).map(describe);
+    return { business: ctx.business.slug, vault: ctx.vault, paused, autoPayEnabled, tokens: rows, suppliers, pending };
+  }
+
+  return { resolve, requestPayment, autoPay, swap, approve, reject, veto, pause, ownerRequest, trackOwnerTx, releaseTx, ownerCancelTx, overview };
+}
+export type Orchestrator = ReturnType<typeof createOrchestrator>;
+
+/** A request in plain fields (Slack card, MCP result). */
+export function describe(r: db.RequestRow) {
+  const token = r.token as TokenSymbol | null;
+  return {
+    id: r.id,
+    fn: r.fn,
+    status: r.status,
+    amount: token && r.amount !== null ? `${fromUnits(token, r.amount)} ${token}` : undefined,
+    tokenOut: r.token_out ?? undefined,
+    supplier: (r.details?.supplierName as string | undefined) ?? r.supplier ?? undefined,
+    ref: r.ref ?? undefined,
+    reason: r.reason ?? undefined,
+    txId: r.blox_tx_id?.toString(),
+    releaseAt: r.release_at?.toISOString(),
+    error: r.error ?? undefined,
+  };
+}
+
+const lowerKey = (k: { currency0: string; currency1: string; fee: number; tickSpacing: number; hooks: string }) => ({
+  currency0: k.currency0.toLowerCase(),
+  currency1: k.currency1.toLowerCase(),
+  fee: k.fee,
+  tickSpacing: k.tickSpacing,
+  hooks: k.hooks.toLowerCase(),
+});
+
+export { symbolOf };
