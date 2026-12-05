@@ -73,7 +73,7 @@ async function handleUserText(
     return;
   }
 
-  // --- ACTION: premium card IMAGE + buttons, in ONE ordered message ---
+  // --- ACTION: premium card IMAGE (uploaded), then a buttons message ---
   if (result.type === "needs_approval") {
     const tx = await createPayment(result.args);
     const { recipient, amount, token } = result.args;
@@ -81,39 +81,10 @@ async function handleUserText(
     // Resolve <@U..> to a display name for the image (image can't render mentions).
     const recipientLabel = await resolveName(client, recipient);
 
-    // Buttons block — always posted; the image goes ABOVE it when available.
-    const actionsBlock = {
-      type: "actions",
-      elements: [
-        {
-          type: "button",
-          text: { type: "plain_text", text: "Approve Payment", emoji: true },
-          style: "primary",
-          action_id: "approve_payment",
-          value: tx.id,
-          confirm: {
-            title: { type: "plain_text", text: "Confirm payment" },
-            text: {
-              type: "mrkdwn",
-              text: `Send *${amount.toLocaleString()} ${token}* to ${recipient}?`,
-            },
-            confirm: { type: "plain_text", text: "Approve Payment" },
-            deny: { type: "plain_text", text: "Cancel" },
-          },
-        },
-        {
-          type: "button",
-          text: { type: "plain_text", text: "Cancel", emoji: true },
-          style: "danger",
-          action_id: "reject_payment",
-          value: tx.id,
-        },
-      ],
-    };
-
-    // Try to render + upload the card, then get its public URL so we can embed
-    // it in an IMAGE block. One message = guaranteed order (image above buttons).
-    let imageUrl: string | undefined;
+    // 1) render + upload the card image (posts as its own file message).
+    //    filesUploadV2 resolves BEFORE Slack finishes sharing the file into the
+    //    channel, so the buttons message (posted next) can race ahead of it.
+    //    We settle briefly so the image lands first.
     try {
       const png = await renderPaymentCard({
         recipientLabel,
@@ -122,29 +93,53 @@ async function handleUserText(
         network: "Base",
         txId: tx.id,
       });
-      const up: any = await client.filesUploadV2({
+      await client.filesUploadV2({
         channel_id: channelId,
+        thread_ts: threadTs,
         filename: `payment-${tx.id}.png`,
         file: png,
       });
-      // Dig out the uploaded file's shareable URL from the response shape.
-      const file = up?.files?.[0]?.files?.[0] ?? up?.files?.[0] ?? up?.file;
-      imageUrl = file?.url_private ?? file?.permalink;
+      // let Slack actually post the file before we add the buttons below it
+      await new Promise((r) => setTimeout(r, 1500));
     } catch (err) {
       console.error("card render/upload failed, buttons only:", err);
     }
 
-    const blocks: any[] = [];
-    if (imageUrl) {
-      blocks.push({
-        type: "image",
-        image_url: imageUrl,
-        alt_text: `Payment request: ${amount} ${token} to ${recipientLabel}`,
-      });
-    }
-    blocks.push(actionsBlock);
-
-    await say({ thread_ts: threadTs, text: result.preview, blocks });
+    // 2) post the Approve/Cancel buttons as a short message right under it
+    await say({
+      thread_ts: threadTs,
+      text: result.preview,
+      blocks: [
+        {
+          type: "actions",
+          elements: [
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Approve", emoji: true },
+              style: "primary",
+              action_id: "approve_payment",
+              value: tx.id,
+              confirm: {
+                title: { type: "plain_text", text: "Confirm payment" },
+                text: {
+                  type: "mrkdwn",
+                  text: `Send *${amount.toLocaleString()} ${token}* to ${recipient}?`,
+                },
+                confirm: { type: "plain_text", text: "Approve" },
+                deny: { type: "plain_text", text: "Cancel" },
+              },
+            },
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Cancel", emoji: true },
+              style: "danger",
+              action_id: "reject_payment",
+              value: tx.id,
+            },
+          ],
+        },
+      ],
+    });
   }
 }
 
