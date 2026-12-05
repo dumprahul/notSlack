@@ -7,18 +7,21 @@
 //
 // Nonces are per signer and sequential and are baked in at prepare time: prepare → sign → submit one op per
 // signer at a time (the P5 relayer queues per signer).
-import type { Account, Address, Chain, Hex, Transport, WalletClient } from "viem";
+import { encodeAbiParameters, type Account, type Address, type Chain, type Hex, type Transport, type WalletClient } from "viem";
 import type { ReadClient } from "./constants.ts";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   GuardController,
   RuntimeRBAC,
+  SecureOwnable,
+  OPERATION_TYPES,
+  SECURITY_FUNCTION_SELECTORS,
   MetaTransactionSigner,
   TxAction as A,
   type MetaTransaction,
   type TxParams,
 } from "@bloxchain/sdk";
-import { CHAIN, HANDLER, TTL } from "./constants.ts";
+import { CHAIN, HANDLER, TTL, checkTimeLock } from "./constants.ts";
 import { OP_TYPE, SEL, type GovFn, type VaultFn } from "./functions.ts";
 import { EXEC_GAS, createBusinessParams, vaultParams, type InitConfig, type VaultArgs } from "./vault.ts";
 import { settle, type Settled } from "./outcome.ts";
@@ -69,6 +72,21 @@ export interface GuardedCall {
 export function vaultCall<F extends VaultFn>(vault: Address, fn: F, args: VaultArgs<F>, gasLimit = EXEC_GAS[fn]): GuardedCall {
   return { target: vault, selector: SEL[fn], params: vaultParams(fn, args), operationType: OP_TYPE[fn], gasLimit };
 }
+/**
+ * Change the account's time lock (Bloxchain TIMELOCK_UPDATE). One owner signature, a broadcaster submits
+ * (`Blox.sendTimeLockUpdate`); applies at once, to requests made after it. Prepare with
+ * `blox.prepareNew(owner, call, TIME_LOCK_UPDATE_HANDLER)`.
+ */
+export function timeLockUpdateCall(gov: Address, newSec: bigint): GuardedCall {
+  return {
+    target: gov,
+    selector: SECURITY_FUNCTION_SELECTORS.UPDATE_TIMELOCK_SELECTOR as Hex,
+    params: encodeAbiParameters([{ type: "uint256" }], [checkTimeLock(newSec)]),
+    operationType: OPERATION_TYPES.TIMELOCK_UPDATE as Hex,
+    gasLimit: 200_000n,
+  };
+}
+export const TIME_LOCK_UPDATE_HANDLER = SECURITY_FUNCTION_SELECTORS.UPDATE_TIMELOCK_META_SELECTOR as Hex;
 /** factory.createBusiness(id, cfg) through 0xGov (spec §12.5). msg.sender at the factory = 0xGov. */
 export function createBusinessCall(factory: Address, id: Hex, cfg: InitConfig, gasLimit = EXEC_GAS.createBusiness): GuardedCall {
   return { target: factory, selector: SEL.createBusiness, params: createBusinessParams(id, cfg), operationType: OP_TYPE.createBusiness, gasLimit };
@@ -155,6 +173,10 @@ export class Blox {
   }
   async sendApprove(broadcaster: Wallet, m: MetaTransaction): Promise<Hex> {
     return (await this.guard(broadcaster).approveTimeLockExecutionWithMetaTx(m, { from: broadcaster.account.address, gas: outerGas(innerGasOf(m)) })).hash;
+  }
+  async sendTimeLockUpdate(broadcaster: Wallet, m: MetaTransaction): Promise<Hex> {
+    const so = new SecureOwnable(this.client as any, broadcaster as any, this.gov, this.chain);
+    return (await so.updateTimeLockRequestAndApprove(m, { from: broadcaster.account.address, gas: outerGas(innerGasOf(m)) })).hash;
   }
   async sendCancel(broadcaster: Wallet, m: MetaTransaction): Promise<Hex> {
     return (await this.guard(broadcaster).cancelTimeLockExecutionWithMetaTx(m, { from: broadcaster.account.address })).hash;

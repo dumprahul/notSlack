@@ -180,3 +180,22 @@ test("localSigner signs the raw digest (no personal_sign prefix)", async () => {
   const sig = await s.signDigest(digest);
   assert.equal(sig, await privateKeyToAccount(pk).sign({ hash: digest }));
 });
+
+test("time lock: Bloxchain bounds (1-90 days), wording, and the TIMELOCK_UPDATE call", async () => {
+  const { checkTimeLock, formatTimeLock, timeLockUpdateCall, TIME_LOCK_UPDATE_HANDLER } = await import("../src/index.ts");
+  const { OPERATION_TYPES } = await import("@bloxchain/sdk");
+  const { decodeAbiParameters } = await import("viem");
+  assert.equal(checkTimeLock(86_400n), 86_400n);
+  assert.equal(checkTimeLock(90n * 86_400n), 90n * 86_400n);
+  assert.throws(() => checkTimeLock(43_200n), RangeError);
+  assert.throws(() => checkTimeLock(91n * 86_400n), RangeError);
+  assert.deepEqual([formatTimeLock(86_400n), formatTimeLock(172_800n), formatTimeLock(90_000n)], ["24h", "2 days", "25h"]);
+  const gov = "0x527b583a5028e6E8F3fd1b6d38c615421dcfdF1e";
+  const c = timeLockUpdateCall(gov, 259_200n);
+  assert.equal(c.target, gov);
+  assert.equal(c.selector, "0x949ab909"); // executeTimeLockUpdate(uint256)
+  assert.equal(c.operationType, OPERATION_TYPES.TIMELOCK_UPDATE);
+  assert.deepEqual(decodeAbiParameters([{ type: "uint256" }], c.params), [259_200n]);
+  assert.equal(TIME_LOCK_UPDATE_HANDLER, "0x987f9928");
+  assert.throws(() => timeLockUpdateCall(gov, 3_600n), RangeError);
+});
