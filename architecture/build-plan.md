@@ -220,6 +220,7 @@ Picks the vault function by token + amount + actor. Each flow has an E2E test on
 - [x] 10.7 Emergency pause (GUARDIAN one-sig), payments refused while paused; unpause requested as a 24h owner tx (release 2026-12-06, same script)
 - [x] Veto = signed cancel on a pending `payLarge`
 - [x] Config changes as delayed owner requests (`setSwapParams` live; same path for every setter)
+- [x] Configurable time lock: chosen at onboarding (1–90 days), changed later by one owner signature (`TIMELOCK_UPDATE`). payLarge deadline = lock + 48h. Shortening is flagged for a Slack alert. `npm run gate:timelock -w @notslack/e2e` passed 10/10 live (2 days → 3 days → 1 day; a pending payLarge kept its release time)
 
 **Exit gate:** all flows pass E2E; every rejection path shows the vault's reason.
 
