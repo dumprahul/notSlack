@@ -38,7 +38,7 @@ contract DeployGuard is Deploy {
         });
 
         vm.startBroadcast(pk);
-        _deployGuardStack(d, p, _defaultGuard(CREATE2_FACTORY));
+        _deployGuardStack(d, p, _defaultGuard(CREATE2_FACTORY, true));
         vm.stopBroadcast();
 
         string memory k = "deployment";

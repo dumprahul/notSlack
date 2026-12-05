@@ -51,7 +51,7 @@ contract BaseSepoliaForkTest is Test, DeployCore, SeedCore {
                 stableMaxStaleness: 1 hours,
                 oracleOwner: address(this)
             }),
-            _defaultGuard(address(this))
+            _defaultGuard(address(this), false)
         );
 
         // The TreasuryGuardHook pools (fresh pool ids, so they start at the oracle price on any fork block).

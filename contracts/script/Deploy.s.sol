@@ -25,7 +25,7 @@ contract Deploy is Script, DeployCore {
         });
 
         vm.startBroadcast(pk);
-        d = _deployAll(p, _defaultGuard(CREATE2_FACTORY));
+        d = _deployAll(p, _defaultGuard(CREATE2_FACTORY, true));
         vm.stopBroadcast();
 
         string memory k = "deployment";

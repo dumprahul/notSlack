@@ -54,7 +54,7 @@ contract TreasuryGuardHookTest is Test, DeployCore, SeedCore {
                 stableMaxStaleness: 365 days,
                 oracleOwner: address(this)
             }),
-            _defaultGuard(address(this))
+            _defaultGuard(address(this), false)
         );
         hook = d.guardHook;
 

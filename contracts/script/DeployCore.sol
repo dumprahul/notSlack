@@ -32,6 +32,7 @@ abstract contract DeployCore {
     /// @notice Guard hook limits. Immutable once deployed (a change = a new hook + new factory).
     struct GuardParams {
         address create2Deployer; // forge's CREATE2 factory when broadcasting, the test contract in tests
+        bool viaCreate2Factory; // scripts: call the deterministic deployer; tests: `new{salt}` from this contract
         uint16 maxDeviationBps;
         uint256 maxSwapUsd; // 1e18 = $1
         uint32 agentCooldownSec;
@@ -50,9 +51,10 @@ abstract contract DeployCore {
 
     uint160 internal constant GUARD_FLAGS = Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG;
 
-    function _defaultGuard(address create2Deployer) internal pure returns (GuardParams memory) {
+    function _defaultGuard(address create2Deployer, bool viaCreate2Factory) internal pure returns (GuardParams memory) {
         return GuardParams({
             create2Deployer: create2Deployer,
+            viaCreate2Factory: viaCreate2Factory,
             maxDeviationBps: 150, // pool must be within 1.5% of Chainlink before a vault swap
             maxSwapUsd: 250_000e18, // one swap never moves more than $250k, whatever the vault's caps say
             agentCooldownSec: 60 // at most one agent swap per vault per minute
@@ -83,16 +85,24 @@ abstract contract DeployCore {
             g.maxSwapUsd,
             g.agentCooldownSec
         );
-        (address predicted, bytes32 salt) =
-            HookMiner.find(g.create2Deployer, GUARD_FLAGS, abi.encodePacked(type(TreasuryGuardHook).creationCode, args), 0);
-        d.guardHook = new TreasuryGuardHook{salt: salt}(
-            IPoolManager(p.poolManager),
-            IUsdPriceOracle(address(d.oracleRouter)),
-            p.oracleOwner,
-            g.maxDeviationBps,
-            g.maxSwapUsd,
-            g.agentCooldownSec
-        );
+        bytes memory initCode = abi.encodePacked(type(TreasuryGuardHook).creationCode, args);
+        (address predicted, bytes32 salt) = HookMiner.find(g.create2Deployer, GUARD_FLAGS, initCode, 0);
+        if (!g.viaCreate2Factory) {
+            // Tests: this contract is the CREATE2 deployer.
+            d.guardHook = new TreasuryGuardHook{salt: salt}(
+                IPoolManager(p.poolManager),
+                IUsdPriceOracle(address(d.oracleRouter)),
+                p.oracleOwner,
+                g.maxDeviationBps,
+                g.maxSwapUsd,
+                g.agentCooldownSec
+            );
+        } else {
+            // Scripts: the deterministic deployer takes salt ++ initCode and returns the 20-byte address.
+            (bool ok, bytes memory ret) = g.create2Deployer.call(abi.encodePacked(salt, initCode));
+            require(ok && ret.length == 20, "create2 deploy failed");
+            d.guardHook = TreasuryGuardHook(address(bytes20(ret)));
+        }
         require(address(d.guardHook) == predicted, "hook address mismatch");
 
         address[] memory assets = new address[](3);
