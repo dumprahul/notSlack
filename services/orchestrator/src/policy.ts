@@ -6,7 +6,7 @@ import { Rejected } from "./errors.ts";
 export type ActorKind = "member" | "agent";
 export type PayFn = "pay" | "payLarge" | "agentPay";
 
-/** Staff: pay up to fastCap (one approver), payLarge above it (24h veto window). Agents: agentPay (human approves). */
+/** Staff: pay up to fastCap (one approver), payLarge above it (veto window = the account time lock). Agents: agentPay (human approves). */
 export function pickPayFn(actor: ActorKind, amount: bigint, fastCap: bigint): PayFn {
   if (actor === "agent") return "agentPay";
   return amount > fastCap ? "payLarge" : "pay";
@@ -24,17 +24,26 @@ export function pickPool(tokenIn: TokenSymbol, tokenOut: TokenSymbol): { name: k
 }
 
 /**
- * Vault deadline per function, in seconds from now. Signed-path requests wait for a human; payLarge must
- * outlive the 24h time lock plus time for someone to press release; one-sig ops execute immediately.
+ * Vault deadline per function, in seconds from now. Signed-path requests wait for a human; one-sig ops
+ * execute immediately. payLarge is not here: it must outlive the account's time lock (see `deadlineSec`).
  */
 export const DEADLINE_SEC: Record<string, bigint> = {
   pay: 86_400n,
   agentPay: 86_400n,
   swap: 3_600n, // prices move: a staff swap left unapproved for an hour should be re-requested
-  payLarge: 72n * 3_600n,
   agentAutoPay: 900n,
   agentSwap: 900n,
 };
+/** After a time-locked request is releasable, the owner has this long to release it before the vault calls it Expired. */
+export const RELEASE_GRACE_SEC = 48n * 3_600n;
+
+/** Deadline for `fn`, given the account's time lock (one period for every delayed path, 1–90 days). */
+export function deadlineSec(fn: string, timeLockSec: bigint): bigint {
+  if (fn === "payLarge") return timeLockSec + RELEASE_GRACE_SEC;
+  const d = DEADLINE_SEC[fn];
+  if (d === undefined) throw new Error(`no deadline rule for ${fn}`);
+  return d;
+}
 
 /** Who may do what, off-chain (Bloxchain enforces the same on-chain). */
 export const ROLE_FOR = {

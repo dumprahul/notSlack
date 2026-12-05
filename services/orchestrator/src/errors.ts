@@ -12,7 +12,7 @@ export class Rejected extends Error {
 
 /** Plain-language text for vault / Bloxchain error names (Slack cards, MCP tool results). */
 export const REASON_TEXT: Record<string, string> = {
-  AboveFastCap: "above the fast-approval cap (needs a large payment with a 24h window)",
+  AboveFastCap: "above the fast-approval cap (needs a large payment behind the time lock)",
   AtOrBelowFastCap: "at or below the fast cap (use a normal payment)",
   AboveAgentCap: "above the agent's per-payment cap",
   AboveAutoCap: "above the auto-pay cap",
