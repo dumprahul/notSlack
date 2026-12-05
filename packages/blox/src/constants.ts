@@ -18,11 +18,26 @@ import {
 export { TxAction };
 export const CHAIN = baseSepolia; // 84532
 
-/** Our contracts on Base Sepolia (contracts/deployments/84532.json, checked by test/constants.test.ts). */
+/**
+ * Our contracts on Base Sepolia (contracts/deployments/84532.json, checked by test/blox.test.ts).
+ * The guarded stack: vaults from this factory trade through TreasuryGuardHook pools.
+ */
 export const NOTSLACK = {
   OpenUSD: "0xdDEceb3220912d2cB1caF8b5EdC96b028B41AA55",
   StableOracle: "0xABD5E808B125d9DBB49b70e5c609a9fDab99d61B",
   OracleRouter: "0xaBadAf7Fae32eC3A1629104EeA51b4dbC5a32B42",
+  BusinessTreasuryImpl: "0x85a7E649234C4F0032B5FEE5C6D2bFbaC56E8c54",
+  BusinessFactory: "0xF2eB1BF57A4C9e589aDd50237eCF445C729669E5",
+  UniswapV4Adapter: "0x1FE968181882D1857053D74DD642852B80C0A96F",
+  TreasuryGuardHook: "0x844895857149E9AC5Dd9D436659CF608280F90c0",
+  PoolSeeder: "0x83Faf97dc94733AaF9446bB01b01E2fdcc941c13",
+} as const satisfies Record<string, Address>;
+
+/**
+ * The first (pre-hook) stack. Vaults it created keep working on its adapter and the plain pools;
+ * the JSON keeps them with a "V1" suffix.
+ */
+export const NOTSLACK_V1 = {
   BusinessTreasuryImpl: "0x66BeeAbe7666C380587e28458b1D4fe84CD56b28",
   BusinessFactory: "0x10b9E662F2da3e8CBfA76c9CD07e5Ad2CDF85864",
   UniswapV4Adapter: "0xca3a47DeBf9ce04dCb0C912a1aC2c29beB85F09b",

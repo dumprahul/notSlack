@@ -127,6 +127,11 @@ export const UniswapV4AdapterAbi = [
         "name": "maxSlippageBps",
         "type": "uint16",
         "internalType": "uint16"
+      },
+      {
+        "name": "byAgent",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "outputs": [

@@ -12,9 +12,27 @@ export const BusinessFactoryAbi = [
         "name": "supportedAssets_",
         "type": "address[]",
         "internalType": "address[]"
+      },
+      {
+        "name": "approvedHook_",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "approvedHook",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",

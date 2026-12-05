@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 const OUT = new URL("../../../contracts/out/", import.meta.url);
 const DEST = new URL("../src/abi/", import.meta.url);
-const CONTRACTS = ["BusinessTreasury", "BusinessFactory", "UniswapV4Adapter", "OpenUSD", "OracleRouter"];
+const CONTRACTS = ["BusinessTreasury", "BusinessFactory", "UniswapV4Adapter", "TreasuryGuardHook", "OpenUSD", "OracleRouter"];
 
 for (const name of CONTRACTS) {
   const { abi } = JSON.parse(readFileSync(new URL(`${name}.sol/${name}.json`, OUT), "utf8"));

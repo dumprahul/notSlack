@@ -1,5 +1,6 @@
 // Vault-side helpers: InitConfig types, §7.1 default limits, pool keys, call encoding.
 import {
+  encodeAbiParameters,
   encodeFunctionData,
   parseUnits,
   toHex,
@@ -46,12 +47,34 @@ export function defaultPolicy(symbol: TokenSymbol, scale = 1): TokenPolicy {
   };
 }
 
-export function poolKey(a: Address, b: Address, fee: number, tickSpacing: number): PoolKey {
+export function poolKey(a: Address, b: Address, fee: number, tickSpacing: number, hooks: Address = zeroAddress): PoolKey {
   const [currency0, currency1] = BigInt(a) < BigInt(b) ? [a, b] : [b, a];
-  return { currency0, currency1, fee, tickSpacing, hooks: zeroAddress };
+  return { currency0, currency1, fee, tickSpacing, hooks };
 }
-/** Our seeded pools (contracts/script/Config.sol). ETH/USDC uses spacing 15: the spacing-10 pool is mispriced. */
+
+/** v4 PoolId = keccak256(abi.encode(PoolKey)): what the vault's allowedPool / agentPool mappings are keyed by. */
+export function poolId(k: PoolKey): Hex {
+  return keccak256(
+    encodeAbiParameters(
+      [{ type: "address" }, { type: "address" }, { type: "uint24" }, { type: "int24" }, { type: "address" }],
+      [k.currency0, k.currency1, k.fee, k.tickSpacing, k.hooks],
+    ),
+  );
+}
+
+/**
+ * Our seeded pools (contracts/script/Config.sol), guarded by TreasuryGuardHook: only our adapter can swap,
+ * the pool must be within 1.5% of Chainlink, $250k per swap, one agent swap per vault per minute.
+ * New vaults allow these. ETH/USDC uses spacing 15 (the public spacing-10 pool is mispriced).
+ */
 export const POOLS = {
+  ETH_USDC: poolKey(TOKENS.ETH, TOKENS.USDC, 500, 15, NOTSLACK.TreasuryGuardHook),
+  ETH_OpenUSD: poolKey(TOKENS.ETH, TOKENS.OpenUSD, 500, 10, NOTSLACK.TreasuryGuardHook),
+  USDC_OpenUSD: poolKey(TOKENS.USDC, TOKENS.OpenUSD, 100, 1, NOTSLACK.TreasuryGuardHook),
+} as const;
+
+/** The same pairs without a hook: the pools vaults from NOTSLACK_V1.BusinessFactory allow. */
+export const PLAIN_POOLS = {
   ETH_USDC: poolKey(TOKENS.ETH, TOKENS.USDC, 500, 15),
   ETH_OpenUSD: poolKey(TOKENS.ETH, TOKENS.OpenUSD, 500, 10),
   USDC_OpenUSD: poolKey(TOKENS.USDC, TOKENS.OpenUSD, 100, 1),

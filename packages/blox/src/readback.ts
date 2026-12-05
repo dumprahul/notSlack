@@ -3,7 +3,8 @@
 import { getAddress, isAddressEqual, type Address, type Hex } from "viem";
 import type { ReadClient } from "./constants.ts";
 import { TxAction as A } from "@bloxchain/sdk";
-import { HANDLER, TIME_LOCK_SEC, TOKENS, formatTimeLock, type TokenSymbol } from "./constants.ts";
+import { HANDLER, NOTSLACK, TIME_LOCK_SEC, TOKENS, formatTimeLock, type TokenSymbol } from "./constants.ts";
+import { POOLS, poolId, type PoolKey } from "./vault.ts";
 import { ACTION_NAME, OP_TYPE, SEL, VAULT_FNS, actionsOf, bitmap, hasBit, type GovFn } from "./functions.ts";
 import { roleModel, type Org } from "./roles.ts";
 import { BloxReader, type RolePermission } from "./reader.ts";
@@ -59,6 +60,8 @@ export interface ReadBackInput {
   readAs?: Address;
   /** The time lock the business chose at onboarding (default 24h). */
   timeLockSec?: bigint;
+  /** Pools the vault must allow for staff swaps (default: the guarded POOLS, checked for the guarded factory only). */
+  pools?: Record<string, PoolKey>;
 }
 
 export async function readBack(client: ReadClient, i: ReadBackInput): Promise<ReadBackReport> {
@@ -152,6 +155,15 @@ export async function readBack(client: ReadClient, i: ReadBackInput): Promise<Re
     add("vault", "governance = 0xGov", eq(governance, i.gov), governance);
     add("vault", "factory", eq(factory, i.factory), factory);
     add("vault", "not paused", paused === false);
+    // Guarded stack: the vault swaps through our adapter, and its pools are TreasuryGuardHook pools.
+    if (eq(i.factory, NOTSLACK.BusinessFactory)) {
+      const adapter = await read("adapter");
+      add("vault", "adapter = guarded UniswapV4Adapter", eq(adapter, NOTSLACK.UniswapV4Adapter), adapter);
+      for (const [name, key] of Object.entries(i.pools ?? POOLS) as [string, PoolKey][]) {
+        const ok = await read("allowedPool", [poolId(key)]);
+        add("vault", `pool ${name} allowed${key.hooks.toLowerCase() === NOTSLACK.TreasuryGuardHook.toLowerCase() ? " (guard hook)" : ""}`, ok === true);
+      }
+    }
     for (const t of i.tokens ?? (["USDC", "OpenUSD", "ETH"] as TokenSymbol[])) {
       const p = await read("tokenPolicy", [TOKENS[t]]);
       add("vault", `${t} enabled`, p.enabled === true && p.fastCap > 0n, `fastCap ${p.fastCap}, daily ${p.dailyLimit}`);

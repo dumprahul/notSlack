@@ -32,6 +32,9 @@ import {
   vaultParams,
   localSigner,
   POOLS,
+  PLAIN_POOLS,
+  NOTSLACK_V1,
+  poolId,
   type Org,
 } from "../src/index.ts";
 
@@ -50,6 +53,7 @@ const ORG: Org = {
 test("addresses match contracts/deployments/84532.json", () => {
   const d = JSON.parse(readFileSync(new URL("../../../contracts/deployments/84532.json", import.meta.url), "utf8"));
   for (const [k, v] of Object.entries(NOTSLACK)) assert.equal(getAddress(d[k]), getAddress(v), k);
+  for (const [k, v] of Object.entries(NOTSLACK_V1)) assert.equal(getAddress(d[`${k}V1`]), getAddress(v), `${k}V1`);
   assert.equal(getAddress(d.USDC), TOKENS.USDC);
 });
 
@@ -168,6 +172,12 @@ test("init config defaults (§7.1) and encoding", () => {
   assert.equal(defaultPolicy("USDC", 0.01).fastCap, 5_000_000n);
   assert.equal(cfg.pools.length, 3);
   assert.equal(POOLS.ETH_USDC.tickSpacing, 15);
+  // Guarded and plain pools share pair/fee/spacing but differ by hook, so they are different v4 pools.
+  assert.equal(POOLS.ETH_USDC.hooks, NOTSLACK.TreasuryGuardHook);
+  assert.equal(PLAIN_POOLS.ETH_USDC.hooks, "0x0000000000000000000000000000000000000000");
+  assert.notEqual(poolId(POOLS.ETH_USDC), poolId(PLAIN_POOLS.ETH_USDC));
+  // The hook's address carries exactly afterInitialize | beforeSwap | afterSwap (v4 reads permissions from it).
+  assert.equal(BigInt(NOTSLACK.TreasuryGuardHook) & 0x3fffn, (1n << 12n) | (1n << 7n) | (1n << 6n));
   assert.equal(businessId("nimbus-labs").length, 66);
   const p = vaultParams("pause", []);
   assert.equal(p, "0x");

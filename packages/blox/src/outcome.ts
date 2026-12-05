@@ -6,12 +6,14 @@ import { ALL_ERROR_ABI, readInnerOutcomes, txIdFromReceipt, type InnerTxOutcome 
 import { BusinessTreasuryAbi } from "./abi/BusinessTreasury.ts";
 import { BusinessFactoryAbi } from "./abi/BusinessFactory.ts";
 import { UniswapV4AdapterAbi } from "./abi/UniswapV4Adapter.ts";
+import { TreasuryGuardHookAbi } from "./abi/TreasuryGuardHook.ts";
 
 /** Errors any guarded call can surface: our contracts first, then every Bloxchain error. */
 export const ERROR_ABI = [
   ...BusinessTreasuryAbi.filter((x) => x.type === "error"),
   ...BusinessFactoryAbi.filter((x) => x.type === "error"),
   ...UniswapV4AdapterAbi.filter((x) => x.type === "error"),
+  ...TreasuryGuardHookAbi.filter((x) => x.type === "error"), // re-thrown unwrapped by the adapter
   ...(ALL_ERROR_ABI as readonly any[]),
 ] as readonly any[];
 

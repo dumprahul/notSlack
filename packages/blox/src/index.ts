@@ -12,6 +12,7 @@ export * from "./readback.ts";
 export { BusinessTreasuryAbi } from "./abi/BusinessTreasury.ts";
 export { BusinessFactoryAbi } from "./abi/BusinessFactory.ts";
 export { UniswapV4AdapterAbi } from "./abi/UniswapV4Adapter.ts";
+export { TreasuryGuardHookAbi } from "./abi/TreasuryGuardHook.ts";
 export { OpenUSDAbi } from "./abi/OpenUSD.ts";
 export { OracleRouterAbi } from "./abi/OracleRouter.ts";
 export * from "./owner.ts";

@@ -94,6 +94,7 @@ export async function onboardBusiness(i: OnboardInput): Promise<{ gov: Address; 
   }
 
   // step 9: read back
-  const report = await readBack(i.client, { gov, vault, factory: NOTSLACK.BusinessFactory, org: i.org, timeLockSec: i.timeLockSec });
+  const pools = i.setup.pools && Object.fromEntries(i.setup.pools.filter((p) => p.staff).map((p, n) => [`#${n}`, p.key]));
+  const report = await readBack(i.client, { gov, vault, factory: NOTSLACK.BusinessFactory, org: i.org, timeLockSec: i.timeLockSec, pools });
   return { gov, vault, report, state: st };
 }
