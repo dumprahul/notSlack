@@ -21,27 +21,49 @@ import {
   Toggle,
   SoftWarning,
   Badge,
+  BoolPill,
+  ReadValue,
 } from "./primitives";
 import { AlertTriangle, Sparkles, Beaker } from "lucide-react";
 
 type Setter = Dispatch<SetStateAction<BusinessConfig>>;
-export type SectionProps = { config: BusinessConfig; setConfig: Setter; mode: "wizard" | "settings" };
+
+/** Controls the SectionCard's Edit/Save/Cancel header (settings view only). */
+export type CardControls = {
+  editable?: boolean;
+  editing?: boolean;
+  onEdit?: () => void;
+  onSave?: () => void;
+  onCancel?: () => void;
+};
+
+export type SectionProps = {
+  config: BusinessConfig;
+  setConfig: Setter;
+  mode: "wizard" | "settings";
+  /** In settings view a section is read-only until its Edit is pressed. */
+  readOnly?: boolean;
+  card?: CardControls;
+};
 
 const SECONDS = { "24 hours": 86_400, "48 hours": 172_800, "7 days": 604_800, "30 days": 2_592_000, "90 days": 7_776_000 };
+const labelForSeconds = (s: number) => Object.entries(SECONDS).find(([, v]) => v === s)?.[0] ?? `${Math.round(s / 86_400)} days`;
 
 /* ------------------------------ §3 Business ------------------------------- */
 
-export function BasicsSection({ config, setConfig, mode }: SectionProps) {
+export function BasicsSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
   const set = <K extends keyof BusinessConfig>(k: K, v: BusinessConfig[K]) =>
     setConfig((c) => ({ ...c, [k]: v }));
+  const ro = !!readOnly;
 
   return (
     <SectionCard
       title="Business basics"
       desc="Who runs the vault and how long big changes wait. These go into the Bloxchain account at creation."
+      {...card}
     >
       <FieldRow label="Business name" badge={mode === "settings" ? "instant" : undefined}>
-        <TextField value={config.name} onChange={(v) => set("name", v)} />
+        {ro ? <ReadValue>{config.name}</ReadValue> : <TextField value={config.name} onChange={(v) => set("name", v)} />}
       </FieldRow>
 
       <FieldRow
@@ -49,12 +71,16 @@ export function BasicsSection({ config, setConfig, mode }: SectionProps) {
         hint="Used in links and records. Lowercase a–z, 0–9, hyphen. Max 32 bytes."
         badge={mode === "settings" ? "locked" : undefined}
       >
-        <TextField
-          value={config.slug}
-          mono
-          disabled={mode === "settings"}
-          onChange={(v) => set("slug", v.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 32))}
-        />
+        {/* slug is Locked — never editable after launch */}
+        {ro || mode === "settings" ? (
+          <ReadValue mono>{config.slug}</ReadValue>
+        ) : (
+          <TextField
+            value={config.slug}
+            mono
+            onChange={(v) => set("slug", v.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 32))}
+          />
+        )}
       </FieldRow>
 
       <FieldRow label="Network" badge={mode === "settings" ? "locked" : undefined}>
@@ -68,7 +94,7 @@ export function BasicsSection({ config, setConfig, mode }: SectionProps) {
         hint="Takes over if the owner loses their passkey, after the veto window. Must not be the owner."
         badge={mode === "settings" ? "veto" : undefined}
       >
-        <TextField value={config.recovery} onChange={(v) => set("recovery", v)} />
+        {ro ? <ReadValue>{config.recovery}</ReadValue> : <TextField value={config.recovery} onChange={(v) => set("recovery", v)} />}
       </FieldRow>
 
       <FieldRow
@@ -76,7 +102,7 @@ export function BasicsSection({ config, setConfig, mode }: SectionProps) {
         hint="Proposes rule changes and releases big payments. Defaults to the owner."
         badge={mode === "settings" ? "instant" : undefined}
       >
-        <TextField value={config.admin} onChange={(v) => set("admin", v)} />
+        {ro ? <ReadValue>{config.admin}</ReadValue> : <TextField value={config.admin} onChange={(v) => set("admin", v)} />}
       </FieldRow>
 
       <FieldRow
@@ -84,15 +110,19 @@ export function BasicsSection({ config, setConfig, mode }: SectionProps) {
         hint="How long big payments and rule changes wait so anyone can stop them. Min 24h, max 90 days."
         badge={mode === "settings" ? "veto" : undefined}
       >
-        <select
-          value={config.timeLockSec}
-          onChange={(e) => set("timeLockSec", Number(e.target.value))}
-          className="rounded-lg border border-hairline bg-white px-3 py-1.5 text-[13px] text-ink outline-none focus:border-indigo"
-        >
-          {Object.entries(SECONDS).map(([label, sec]) => (
-            <option key={sec} value={sec}>{label}</option>
-          ))}
-        </select>
+        {ro ? (
+          <ReadValue>{labelForSeconds(config.timeLockSec)}</ReadValue>
+        ) : (
+          <select
+            value={config.timeLockSec}
+            onChange={(e) => set("timeLockSec", Number(e.target.value))}
+            className="rounded-lg border border-hairline bg-white px-3 py-1.5 text-[13px] text-ink outline-none focus:border-indigo"
+          >
+            {Object.entries(SECONDS).map(([label, sec]) => (
+              <option key={sec} value={sec}>{label}</option>
+            ))}
+          </select>
+        )}
       </FieldRow>
 
       <FieldRow
@@ -145,7 +175,8 @@ const LIMIT_GROUPS: { title: string; rows: { key: keyof TokenPolicy; label: stri
   },
 ];
 
-export function TokensSection({ config, setConfig, mode }: SectionProps) {
+export function TokensSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
+  const ro = !!readOnly;
   const setTok = (t: Token, patch: Partial<TokenPolicy>) =>
     setConfig((c) => ({ ...c, tokens: { ...c.tokens, [t]: { ...c.tokens[t], ...patch } } }));
 
@@ -178,16 +209,19 @@ export function TokensSection({ config, setConfig, mode }: SectionProps) {
     <SectionCard
       title="Tokens and limits"
       desc="Per-token caps enforced by the BusinessTreasury contract. Amounts are whole tokens."
+      {...card}
     >
-      <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-5 py-3">
-        <button onClick={useDefaults} className="flex items-center gap-1.5 rounded-lg border border-hairline bg-white px-3 py-1.5 text-[12px] text-ink hover:border-indigo">
-          <Sparkles className="h-3.5 w-3.5 text-indigo" /> Use defaults
-        </button>
-        <button onClick={testnetScale} className="flex items-center gap-1.5 rounded-lg border border-hairline bg-white px-3 py-1.5 text-[12px] text-ink hover:border-indigo">
-          <Beaker className="h-3.5 w-3.5 text-indigo" /> Testnet scale (×0.01)
-        </button>
-        {mode === "settings" && <Badge kind="veto" className="ml-auto" />}
-      </div>
+      {!ro && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-5 py-3">
+          <button onClick={useDefaults} className="flex items-center gap-1.5 rounded-lg border border-hairline bg-white px-3 py-1.5 text-[12px] text-ink hover:border-indigo">
+            <Sparkles className="h-3.5 w-3.5 text-indigo" /> Use defaults
+          </button>
+          <button onClick={testnetScale} className="flex items-center gap-1.5 rounded-lg border border-hairline bg-white px-3 py-1.5 text-[12px] text-ink hover:border-indigo">
+            <Beaker className="h-3.5 w-3.5 text-indigo" /> Testnet scale (×0.01)
+          </button>
+          {mode === "settings" && <Badge kind="veto" className="ml-auto" />}
+        </div>
+      )}
 
       {/* enabled toggles */}
       <div className="grid grid-cols-3 gap-px border-b border-hairline bg-hairline">
@@ -197,7 +231,11 @@ export function TokensSection({ config, setConfig, mode }: SectionProps) {
               <span className="font-mono text-[13px] font-semibold text-ink">{t}</span>
               <span className="font-mono text-[10px] text-ink-subtle">{config.tokens[t].enabled ? "Enabled" : "Off"}</span>
             </span>
-            <Toggle on={config.tokens[t].enabled} onChange={(v) => setTok(t, { enabled: v })} label={`Enable ${t}`} />
+            {ro ? (
+              <BoolPill on={config.tokens[t].enabled} />
+            ) : (
+              <Toggle on={config.tokens[t].enabled} onChange={(v) => setTok(t, { enabled: v })} label={`Enable ${t}`} />
+            )}
           </div>
         ))}
       </div>
@@ -226,12 +264,18 @@ export function TokensSection({ config, setConfig, mode }: SectionProps) {
                     </td>
                     {TOKENS.map((t) => (
                       <td key={t} className="px-3 py-2 text-right">
-                        <NumberField
-                          value={config.tokens[t][row.key] as number}
-                          onChange={(v) => setTok(t, { [row.key]: v } as Partial<TokenPolicy>)}
-                          step={dp(t) === 6 ? 1 : 0.01}
-                          width="w-24"
-                        />
+                        {ro ? (
+                          <span className="tabular text-[13px] font-medium text-ink">
+                            {(config.tokens[t][row.key] as number).toLocaleString()}
+                          </span>
+                        ) : (
+                          <NumberField
+                            value={config.tokens[t][row.key] as number}
+                            onChange={(v) => setTok(t, { [row.key]: v } as Partial<TokenPolicy>)}
+                            step={dp(t) === 6 ? 1 : 0.01}
+                            width="w-24"
+                          />
+                        )}
                       </td>
                     ))}
                   </tr>
@@ -277,7 +321,8 @@ export function TokensSection({ config, setConfig, mode }: SectionProps) {
 
 /* --------------------------- §5 Suppliers --------------------------------- */
 
-export function SuppliersSection({ config, setConfig, mode }: SectionProps) {
+export function SuppliersSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
+  const ro = !!readOnly;
   const setSupplier = (i: number, patch: Partial<(typeof config.suppliers)[number]>) =>
     setConfig((c) => {
       const next = [...c.suppliers];
@@ -289,13 +334,18 @@ export function SuppliersSection({ config, setConfig, mode }: SectionProps) {
     <SectionCard
       title="Suppliers and auto-pay"
       desc="Money can only go to approved suppliers. Staff and agents pick them by name, never by address."
+      {...card}
     >
       <FieldRow
         label="Agent auto-pay (whole business)"
         hint="Master switch. Off blocks every agent auto-payment."
         badge={mode === "settings" ? "veto" : undefined}
       >
-        <Toggle on={config.autoPayEnabled} onChange={(v) => setConfig((c) => ({ ...c, autoPayEnabled: v }))} label="Agent auto-pay" />
+        {ro ? (
+          <BoolPill on={config.autoPayEnabled} />
+        ) : (
+          <Toggle on={config.autoPayEnabled} onChange={(v) => setConfig((c) => ({ ...c, autoPayEnabled: v }))} label="Agent auto-pay" />
+        )}
       </FieldRow>
 
       <div className="divide-y divide-hairline/70">
@@ -308,19 +358,29 @@ export function SuppliersSection({ config, setConfig, mode }: SectionProps) {
               </span>
               <span className="flex shrink-0 items-center gap-2">
                 <span className="font-mono text-[10px] uppercase text-ink-subtle">Auto-pay</span>
-                <Toggle on={s.autoPay} onChange={(v) => setSupplier(i, { autoPay: v })} label={`Auto-pay ${s.name}`} />
+                {ro ? (
+                  <BoolPill on={s.autoPay} />
+                ) : (
+                  <Toggle on={s.autoPay} onChange={(v) => setSupplier(i, { autoPay: v })} label={`Auto-pay ${s.name}`} />
+                )}
               </span>
             </div>
             {s.autoPay && (
               <div className="mt-2 flex items-center gap-2 pl-1">
                 <span className="font-mono text-[11px] text-ink-subtle">Monthly cap</span>
-                <NumberField
-                  value={s.monthlyCap ?? 0}
-                  onChange={(v) => setSupplier(i, { monthlyCap: v })}
-                  suffix={s.token ?? "USDC"}
-                  step={1}
-                  width="w-36"
-                />
+                {ro ? (
+                  <span className="tabular text-[12px] font-medium text-ink">
+                    {(s.monthlyCap ?? 0).toLocaleString()} <span className="font-mono text-[10px] text-ink-subtle">{s.token ?? "USDC"}</span>
+                  </span>
+                ) : (
+                  <NumberField
+                    value={s.monthlyCap ?? 0}
+                    onChange={(v) => setSupplier(i, { monthlyCap: v })}
+                    suffix={s.token ?? "USDC"}
+                    step={1}
+                    width="w-36"
+                  />
+                )}
                 <span className="font-mono text-[11px] text-ink-subtle">· 30-day period · 0 = not eligible</span>
               </div>
             )}
@@ -338,7 +398,8 @@ export function SuppliersSection({ config, setConfig, mode }: SectionProps) {
 
 /* ------------------------------ §6 Swaps ---------------------------------- */
 
-export function SwapsSection({ config, setConfig, mode }: SectionProps) {
+export function SwapsSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
+  const ro = !!readOnly;
   const setPool = (pair: PoolPair, patch: Partial<{ staff: boolean; agent: boolean }>) =>
     setConfig((c) => ({ ...c, pools: { ...c.pools, [pair]: { ...c.pools[pair], ...patch } } }));
 
@@ -346,6 +407,7 @@ export function SwapsSection({ config, setConfig, mode }: SectionProps) {
     <SectionCard
       title="Swaps"
       desc="Only the three guarded notSlack pools. Output always stays in the vault."
+      {...card}
     >
       <div className="overflow-x-auto border-b border-hairline">
         <table className="w-full min-w-[480px] text-[13px]">
@@ -365,10 +427,10 @@ export function SwapsSection({ config, setConfig, mode }: SectionProps) {
                 </td>
                 <td className="px-5 py-2.5 font-mono text-[12px] text-ink-muted">{p.fee}</td>
                 <td className="px-5 py-2.5">
-                  <Toggle on={config.pools[p.pair].staff} onChange={(v) => setPool(p.pair, { staff: v })} label={`Staff ${p.pair}`} />
+                  {ro ? <BoolPill on={config.pools[p.pair].staff} /> : <Toggle on={config.pools[p.pair].staff} onChange={(v) => setPool(p.pair, { staff: v })} label={`Staff ${p.pair}`} />}
                 </td>
                 <td className="px-5 py-2.5">
-                  <Toggle on={config.pools[p.pair].agent} onChange={(v) => setPool(p.pair, { agent: v })} label={`Agent ${p.pair}`} />
+                  {ro ? <BoolPill on={config.pools[p.pair].agent} /> : <Toggle on={config.pools[p.pair].agent} onChange={(v) => setPool(p.pair, { agent: v })} label={`Agent ${p.pair}`} />}
                 </td>
               </tr>
             ))}
@@ -381,22 +443,30 @@ export function SwapsSection({ config, setConfig, mode }: SectionProps) {
         hint="Stored as basis points. 0–10% (max 1,000 bps)."
         badge={mode === "settings" ? "veto" : undefined}
       >
-        <NumberField
-          value={+(config.maxSlippageBps / 100).toFixed(2)}
-          onChange={(v) => setConfig((c) => ({ ...c, maxSlippageBps: Math.round(Math.min(10, Math.max(0, v)) * 100) }))}
-          suffix="%"
-          step={0.05}
-          width="w-28"
-        />
+        {ro ? (
+          <ReadValue>{+(config.maxSlippageBps / 100).toFixed(2)}% <span className="text-ink-subtle">({config.maxSlippageBps} bps)</span></ReadValue>
+        ) : (
+          <NumberField
+            value={+(config.maxSlippageBps / 100).toFixed(2)}
+            onChange={(v) => setConfig((c) => ({ ...c, maxSlippageBps: Math.round(Math.min(10, Math.max(0, v)) * 100) }))}
+            suffix="%"
+            step={0.05}
+            width="w-28"
+          />
+        )}
       </FieldRow>
 
       <FieldRow label="Agent swaps per day" hint="Counts all tokens together. 0–255." badge={mode === "settings" ? "veto" : undefined}>
-        <NumberField
-          value={config.maxAgentSwapsPerDay}
-          onChange={(v) => setConfig((c) => ({ ...c, maxAgentSwapsPerDay: Math.round(Math.min(255, Math.max(0, v))) }))}
-          step={1}
-          width="w-24"
-        />
+        {ro ? (
+          <ReadValue>{config.maxAgentSwapsPerDay}</ReadValue>
+        ) : (
+          <NumberField
+            value={config.maxAgentSwapsPerDay}
+            onChange={(v) => setConfig((c) => ({ ...c, maxAgentSwapsPerDay: Math.round(Math.min(255, Math.max(0, v))) }))}
+            step={1}
+            width="w-24"
+          />
+        )}
       </FieldRow>
     </SectionCard>
   );

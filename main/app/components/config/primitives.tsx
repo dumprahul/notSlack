@@ -1,6 +1,6 @@
 "use client";
 
-import { Zap, Hourglass, Lock } from "lucide-react";
+import { Zap, Hourglass, Lock, Pencil, Check, X } from "lucide-react";
 import type { ChangeBadge } from "../../lib/treasury-data";
 
 /* -------------------------------------------------------------------------- */
@@ -45,18 +45,59 @@ export function SectionCard({
   desc,
   children,
   className = "",
+  // optional edit affordance (settings view)
+  editable,
+  editing,
+  onEdit,
+  onSave,
+  onCancel,
 }: {
   title: string;
   desc?: string;
   children: React.ReactNode;
   className?: string;
+  editable?: boolean;
+  editing?: boolean;
+  onEdit?: () => void;
+  onSave?: () => void;
+  onCancel?: () => void;
 }) {
   return (
-    <section className={`rounded-xl border border-hairline bg-white ${className}`}>
+    <section className={`rounded-xl border bg-white ${editing ? "border-indigo/50 ring-1 ring-indigo/20" : "border-hairline"} ${className}`}>
       {(title || desc) && (
-        <div className="border-b border-hairline px-5 py-4">
-          <h2 className="text-[16px] font-semibold text-ink">{title}</h2>
-          {desc && <p className="mt-1 text-[13px] leading-relaxed text-ink-muted">{desc}</p>}
+        <div className="flex items-start justify-between gap-3 border-b border-hairline px-5 py-4">
+          <div className="min-w-0">
+            <h2 className="text-[16px] font-semibold text-ink">{title}</h2>
+            {desc && <p className="mt-1 text-[13px] leading-relaxed text-ink-muted">{desc}</p>}
+          </div>
+          {editable && (
+            <div className="shrink-0">
+              {editing ? (
+                <div className="flex gap-1.5">
+                  <button
+                    onClick={onSave}
+                    className="flex items-center gap-1 rounded-lg bg-ink px-2.5 py-1.5 font-mono text-[11px] uppercase tracking-wide text-paper hover:opacity-90"
+                  >
+                    <Check className="h-3 w-3" /> Save
+                  </button>
+                  <button
+                    onClick={onCancel}
+                    aria-label="Cancel editing"
+                    className="grid h-[29px] w-[29px] place-items-center rounded-lg border border-hairline text-ink-muted hover:border-hairline-strong"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={onEdit}
+                  className="flex items-center gap-1.5 rounded-lg border border-hairline px-2.5 py-1.5 font-mono text-[11px] uppercase tracking-wide text-ink-muted hover:border-indigo hover:text-indigo"
+                >
+                  <Pencil className="h-3 w-3" /> Edit
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
       {children}
@@ -154,10 +195,12 @@ export function Toggle({
   on,
   onChange,
   label,
+  disabled,
 }: {
   on: boolean;
   onChange: (v: boolean) => void;
   label?: string;
+  disabled?: boolean;
 }) {
   return (
     <button
@@ -165,15 +208,39 @@ export function Toggle({
       role="switch"
       aria-checked={on}
       aria-label={label}
-      onClick={() => onChange(!on)}
-      className={`relative h-5 w-9 rounded-full transition-colors ${on ? "bg-[#15803d]" : "bg-hairline-strong"}`}
+      disabled={disabled}
+      onClick={() => !disabled && onChange(!on)}
+      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+        on ? "bg-[#15803d]" : "bg-hairline-strong"
+      } ${disabled ? "cursor-default opacity-70" : ""}`}
     >
       <span
-        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-          on ? "translate-x-4" : "translate-x-0.5"
+        className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+          on ? "translate-x-4" : "translate-x-0"
         }`}
       />
     </button>
+  );
+}
+
+/** Read-only pill rendering of a boolean (settings view, not in edit mode). */
+export function BoolPill({ on, onLabel = "On", offLabel = "Off" }: { on: boolean; onLabel?: string; offLabel?: string }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
+        on ? "bg-[#15803d]/10 text-[#15803d]" : "bg-black/[0.05] text-ink-muted"
+      }`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${on ? "bg-[#15803d]" : "bg-ink-subtle"}`} />
+      {on ? onLabel : offLabel}
+    </span>
+  );
+}
+
+/** Read-only value display (settings view, not in edit mode). */
+export function ReadValue({ children, mono }: { children: React.ReactNode; mono?: boolean }) {
+  return (
+    <span className={`text-[13px] text-ink ${mono ? "font-mono text-[12px]" : ""}`}>{children}</span>
   );
 }
 

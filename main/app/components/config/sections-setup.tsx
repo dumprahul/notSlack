@@ -11,7 +11,7 @@ import {
   PLATFORM_VALUES,
   BUSINESS,
 } from "../../lib/treasury-data";
-import { SectionCard, FieldRow, TextField, Toggle, SoftWarning } from "./primitives";
+import { SectionCard, FieldRow, TextField, Toggle, SoftWarning, BoolPill, ReadValue } from "./primitives";
 import type { SectionProps } from "./sections-core";
 import {
   MessageSquare,
@@ -29,16 +29,21 @@ import {
 
 /* ------------------------------- §7 Slack --------------------------------- */
 
-export function SlackSection({ config, setConfig, mode }: SectionProps) {
+export function SlackSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
+  const ro = !!readOnly;
   return (
-    <SectionCard title="Slack" desc="Where approval cards, veto countdowns and agent FYIs appear. Connect Slack before assigning the team — wallets are created from Slack user IDs.">
+    <SectionCard title="Slack" desc="Where approval cards, veto countdowns and agent FYIs appear. Connect Slack before assigning the team — wallets are created from Slack user IDs." {...card}>
       <FieldRow label="Connect Slack">
-        <button className="flex items-center gap-2 rounded-lg bg-[#4A154B] px-3.5 py-2 text-[13px] font-medium text-white hover:opacity-90">
-          <MessageSquare className="h-4 w-4" /> Add to Slack
-        </button>
+        {ro ? (
+          <BoolPill on onLabel="Connected" />
+        ) : (
+          <button className="flex items-center gap-2 rounded-lg bg-[#4A154B] px-3.5 py-2 text-[13px] font-medium text-white hover:opacity-90">
+            <MessageSquare className="h-4 w-4" /> Add to Slack
+          </button>
+        )}
       </FieldRow>
       <FieldRow label="Approvals channel" hint="One per business." badge={mode === "settings" ? "instant" : undefined}>
-        <TextField value={config.slackChannel} mono onChange={(v) => setConfig((c) => ({ ...c, slackChannel: v }))} />
+        {ro ? <ReadValue mono>{config.slackChannel}</ReadValue> : <TextField value={config.slackChannel} mono onChange={(v) => setConfig((c) => ({ ...c, slackChannel: v }))} />}
       </FieldRow>
       <FieldRow label="Bot name" badge={mode === "settings" ? "locked" : undefined}>
         <span className="rounded-lg border border-hairline bg-[#f7f6f4] px-3 py-1.5 font-mono text-[12px] text-ink-muted">nS Treasury</span>
@@ -49,13 +54,13 @@ export function SlackSection({ config, setConfig, mode }: SectionProps) {
 
 /* --------------------------- §8 Team and roles ---------------------------- */
 
-export function TeamSection({ mode }: SectionProps) {
+export function TeamSection({ mode, card }: SectionProps) {
   // demo: derived counts from the seeded members
   const count = (code: RoleCode) => MEMBERS.filter((m) => m.roles.includes(code)).length;
   const missing = ROLE_CATALOG.filter((r) => (r.code === "FAST_APPROVER" || r.code === "VETOER" || r.code === "GUARDIAN") && count(r.code) === 0);
 
   return (
-    <SectionCard title="Team and roles" desc="Pick people from Slack and tick roles. A wallet is created for each automatically. Changes take effect immediately after the owner signs.">
+    <SectionCard title="Team and roles" desc="Pick people from Slack and tick roles. A wallet is created for each automatically. Changes take effect immediately after the owner signs." {...card}>
       <div className="divide-y divide-hairline/70">
         {ROLE_CATALOG.map((r) => {
           const n = count(r.code);
@@ -106,7 +111,8 @@ const MCP_TOOLS = [
   { tool: "veto · pause", who: "Risk watchdog", what: "Stop a request / freeze vault" },
 ];
 
-export function AgentsSection({ config, setConfig }: SectionProps) {
+export function AgentsSection({ config, setConfig, readOnly, card }: SectionProps) {
+  const ro = !!readOnly;
   const setAgent = (i: number, patch: Partial<AgentConfig>) =>
     setConfig((c) => {
       const next = [...c.agents];
@@ -115,10 +121,11 @@ export function AgentsSection({ config, setConfig }: SectionProps) {
     });
 
   return (
-    <SectionCard title="AI agents" desc="Agents request payments and do tiny auto-payments and swaps inside caps. They never hold keys. Up to 5 worker agents.">
+    <SectionCard title="AI agents" desc="Agents request payments and do tiny auto-payments and swaps inside caps. They never hold keys. Up to 5 worker agents." {...card}>
       <div className="divide-y divide-hairline/70">
         {config.agents.map((a, i) => {
           const watchdog = a.type === "watchdog";
+          const caps = [["canRequest", "Can request payments"], ["canAutoPay", "Can auto-pay"], ["canSwap", "Can swap"]] as const;
           return (
             <div key={a.name} className="px-5 py-4">
               <div className="flex items-center gap-2.5">
@@ -134,12 +141,19 @@ export function AgentsSection({ config, setConfig }: SectionProps) {
               </div>
 
               {!watchdog && (
-                <div className="mt-3 flex flex-wrap gap-4 pl-11">
-                  {([["canRequest", "Can request payments"], ["canAutoPay", "Can auto-pay"], ["canSwap", "Can swap"]] as const).map(([k, label]) => (
-                    <label key={k} className="flex cursor-pointer items-center gap-2 text-[12.5px] text-ink">
-                      <Toggle on={a[k]} onChange={(v) => setAgent(i, { [k]: v })} label={label} />
-                      {label}
-                    </label>
+                <div className="mt-3 flex flex-wrap gap-2 pl-11">
+                  {caps.map(([k, label]) => (
+                    <span
+                      key={k}
+                      className="inline-flex items-center gap-2 rounded-full border border-hairline bg-white py-1 pl-2.5 pr-3 text-[12.5px] text-ink"
+                    >
+                      {ro ? (
+                        <span className={`h-2 w-2 rounded-full ${a[k] ? "bg-[#15803d]" : "bg-ink-subtle"}`} />
+                      ) : (
+                        <Toggle on={a[k]} onChange={(v) => setAgent(i, { [k]: v })} label={label} />
+                      )}
+                      <span className={ro && !a[k] ? "text-ink-subtle line-through" : ""}>{label}</span>
+                    </span>
                   ))}
                 </div>
               )}
@@ -148,7 +162,9 @@ export function AgentsSection({ config, setConfig }: SectionProps) {
                 <div className="mt-3 flex items-center gap-2 pl-11">
                   <KeyRound className="h-3.5 w-3.5 text-ink-subtle" />
                   <code className="rounded bg-[#f7f6f4] px-2 py-1 font-mono text-[11px] text-ink-muted">ns_live_••••••••••••  (shown once)</code>
-                  <button className="flex items-center gap-1 text-[11px] text-indigo hover:underline"><RefreshCw className="h-3 w-3" /> Regenerate</button>
+                  {!ro && (
+                    <button className="flex items-center gap-1 text-[11px] text-indigo hover:underline"><RefreshCw className="h-3 w-3" /> Regenerate</button>
+                  )}
                 </div>
               )}
             </div>
