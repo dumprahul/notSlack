@@ -429,4 +429,15 @@ app.action("reject_payment", async ({ ack, body, client }) => {
 (async () => {
   await app.start();
   console.log("⚡️ agent-mock running (Socket Mode). Mention your bot!");
+
+  // Tiny HTTP health endpoint so hosts like Render can run this as a "web
+  // service" (gives it a URL + a port to bind). Socket Mode itself needs no
+  // port; this is purely so the platform keeps the process up and lets us
+  // ping it to keep it warm before a demo.
+  const port = Number(process.env.PORT) || 3000;
+  const { createServer } = await import("node:http");
+  createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("agent-mock ok\n");
+  }).listen(port, () => console.log(`🩺 health endpoint on :${port}`));
 })();
