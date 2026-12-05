@@ -74,6 +74,9 @@ export interface RequestRow {
   release_at: Date | null;
   deadline: Date | null;
   error: string | null;
+  token_out: string | null;
+  reason: string | null;
+  details: Record<string, unknown>;
   created_at: Date;
   updated_at: Date;
 }
@@ -237,7 +240,7 @@ export async function audit(sql: Sql, e: { businessId?: string | null; actor: st
   const body = json(e.payload ?? {});
   const hash = createHash("sha256").update(body).digest("hex");
   await sql`INSERT INTO audit_event (business_id, actor, action, source, payload, payload_hash)
-            VALUES (${e.businessId ?? null}, ${e.actor}, ${e.action}, ${e.source}, ${body}::jsonb, ${hash})`;
+            VALUES (${e.businessId ?? null}, ${e.actor}, ${e.action}, ${e.source}, ${sql.json(JSON.parse(body))}, ${hash})`;
 }
 export async function auditTrail(sql: Sql, businessId: string, limit = 50) {
   return sql`SELECT * FROM audit_event WHERE business_id = ${businessId} ORDER BY at DESC, id DESC LIMIT ${limit}`;
@@ -268,3 +271,42 @@ export async function setApprovalTx(sql: Sql, requestId: string, sigHash: string
   await sql`UPDATE approval SET submitted_tx = ${txHash.toLowerCase()} WHERE request_id = ${requestId} AND sig_hash = ${sigHash}`;
 }
 
+// ---------------------------------------------------------------- suppliers (P6)
+export interface Supplier {
+  id: string;
+  business_id: string;
+  name: string;
+  address: string;
+  auto_pay: boolean;
+}
+export async function upsertSupplier(sql: Sql, s: { businessId: string; name: string; address: string; autoPay?: boolean }) {
+  const [row] = await sql<Supplier[]>`
+    INSERT INTO supplier (business_id, name, address, auto_pay) VALUES (${s.businessId}, ${s.name}, ${lc(s.address)}, ${s.autoPay ?? false})
+    ON CONFLICT (business_id, name) DO UPDATE SET address = EXCLUDED.address, auto_pay = EXCLUDED.auto_pay
+    RETURNING *`;
+  return row;
+}
+/** Case-insensitive lookup by name ("acme design" → Acme Design). */
+export async function supplierByName(sql: Sql, businessId: string, name: string) {
+  const [row] = await sql<Supplier[]>`SELECT * FROM supplier WHERE business_id = ${businessId} AND lower(name) = lower(${name.trim()})`;
+  return row;
+}
+export async function supplierByAddress(sql: Sql, businessId: string, address: string) {
+  const [row] = await sql<Supplier[]>`SELECT * FROM supplier WHERE business_id = ${businessId} AND address = ${lc(address)}`;
+  return row;
+}
+export async function listSuppliers(sql: Sql, businessId: string) {
+  return sql<Supplier[]>`SELECT * FROM supplier WHERE business_id = ${businessId} ORDER BY name`;
+}
+export async function setRequestDetails(sql: Sql, id: string, d: { tokenOut?: string; reason?: string; details?: Record<string, unknown> }) {
+  await sql`UPDATE request SET
+      token_out = COALESCE(${d.tokenOut ?? null}, token_out),
+      reason = COALESCE(${d.reason ?? null}, reason),
+      details = details || ${sql.json(JSON.parse(json(d.details ?? {})))},
+      updated_at = now()
+    WHERE id = ${id}`;
+}
+export async function businessById(sql: Sql, id: string) {
+  const [row] = await sql<Business[]>`SELECT * FROM business WHERE id = ${id}`;
+  return row;
+}

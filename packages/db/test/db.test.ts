@@ -6,7 +6,7 @@ import * as db from "../src/index.ts";
 const sql = db.connect(process.env.DATABASE_URL_TEST ?? "postgres://localhost/notslack_test");
 before(async () => {
   await sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-  assert.deepEqual(await db.migrate(sql), ["001_init.sql"]);
+  assert.deepEqual(await db.migrate(sql), ["001_init.sql", "002_suppliers_and_swaps.sql"]);
   assert.deepEqual(await db.migrate(sql), [], "migrations are idempotent");
 });
 after(() => sql.end());
@@ -48,6 +48,14 @@ test("business, identity, request lifecycle, audit", async () => {
   const [ev] = await db.auditTrail(sql, b.id);
   assert.equal(ev.action, "pay.requested");
   assert.equal(ev.payload_hash.length, 64);
+  assert.deepEqual(ev.payload, { amount: "400" }, "payload stored as a JSON object, bigints as strings");
+
+  await db.upsertSupplier(sql, { businessId: b.id, name: "CloudHost", address: A(60), autoPay: true });
+  assert.equal((await db.supplierByName(sql, b.id, "  cloudhost "))!.auto_pay, true, "case-insensitive, trimmed");
+  assert.equal((await db.supplierByAddress(sql, b.id, A(60)))!.name, "CloudHost");
+  await db.setRequestDetails(sql, r.id, { reason: "INV-1", details: { a: 1 } });
+  await db.setRequestDetails(sql, r.id, { details: { b: 2n } });
+  assert.deepEqual((await db.requestById(sql, r.id))!.details, { a: 1, b: "2" }, "details merge");
 
   await db.setCursor(sql, A(3), 100n);
   await db.setCursor(sql, A(3), 90n);
