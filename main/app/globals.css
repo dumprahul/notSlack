@@ -163,7 +163,9 @@
   }
   body {
     @apply bg-paper text-ink;
-    font-family: var(--font-sans), system-ui, sans-serif;
+    /* Font renovation: serif (landing-page Lora) carries prose + labels across
+       the app. Data and controls opt back out to sans below for legibility. */
+    font-family: var(--font-serif), Georgia, serif;
     font-feature-settings: "cv05", "ss01";
   }
   html {
@@ -175,11 +177,24 @@
   .font-serif {
     font-family: var(--font-serif), Georgia, serif;
   }
+  .font-sans {
+    font-family: var(--font-sans), system-ui, sans-serif;
+  }
   .font-mono {
     font-family: var(--font-mono), ui-monospace, monospace;
   }
   .tabular {
     font-variant-numeric: tabular-nums;
+    /* numbers always read on the clean sans, never serif */
+    font-family: var(--font-sans), system-ui, sans-serif;
+  }
+  /* Data layer opts out of the serif body so dense UI stays legible. Buttons
+     and nav pills stay serif with the prose for one consistent voice. */
+  table,
+  input,
+  select,
+  textarea {
+    font-family: var(--font-sans), system-ui, sans-serif;
   }
   /* eyebrow label: ■ marker + uppercase mono */
   .eyebrow {
