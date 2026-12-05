@@ -20,9 +20,9 @@ function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
       aria-checked={on}
       aria-label={label}
       onClick={() => onChange(!on)}
-      className={`relative h-5 w-9 rounded-full transition-colors ${on ? "bg-[#15803d]" : "bg-hairline-strong"}`}
+      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? "bg-[#15803d]" : "bg-hairline-strong"}`}
     >
-      <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${on ? "translate-x-4" : "translate-x-0.5"}`} />
+      <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${on ? "translate-x-4" : "translate-x-0"}`} />
     </button>
   );
 }
@@ -46,7 +46,6 @@ export default function SettingsPage() {
   const router = useRouter();
   const configured = useConfigured();
   const [notify, setNotify] = useState({ approvals: true, veto: true, agentFyi: false, digest: true });
-  const [darkPref, setDarkPref] = useState(false);
 
   return (
     <>
@@ -112,8 +111,10 @@ export default function SettingsPage() {
           <div className="border-b border-hairline px-5 py-4">
             <h2 className="text-[16px] font-semibold text-ink">Preferences</h2>
           </div>
-          <PrefRow icon={<Moon className="h-4 w-4" />} label="Dark mode" hint="Follows your system by default.">
-            <Toggle on={darkPref} onChange={setDarkPref} label="Dark mode" />
+          <PrefRow icon={<Moon className="h-4 w-4" />} label="Dark mode" hint="Coming soon.">
+            <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-ink-subtle">
+              Soon
+            </span>
           </PrefRow>
           <PrefRow icon={<Globe className="h-4 w-4" />} label="Display currency" hint="Values shown across the app.">
             <select className="rounded-lg border border-hairline bg-white px-3 py-1.5 text-[13px] text-ink outline-none focus:border-indigo">
