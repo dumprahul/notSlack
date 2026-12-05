@@ -9,11 +9,11 @@
 //
 //   needs: Postgres, Redis, packages/blox/.env from the P4 live test. Resumable: services/e2e/out/p6-state.json.
 import { config } from "dotenv";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createPublicClient, createWalletClient, erc20Abi, http, parseEther, type Address, type Hex } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CHAIN, NOTSLACK, OpenUSDAbi, TOKENS, defaultPolicy, formatReport, localSigner, onboardBusiness, type OnboardState, type Org, type Wallet } from "@notslack/blox";
 import * as db from "@notslack/db";
 import { AUTH_HEADER, fromWire, signBody, sleep, toWire } from "@notslack/shared";
@@ -22,7 +22,13 @@ import { createRelayer, relayQueue, relayWorker } from "@notslack/relayer";
 import { createIndexer, type StatusUpdate } from "@notslack/indexer";
 import { createOrchestrator, createOrchestratorServer } from "@notslack/orchestrator";
 
-const ENV = config({ path: new URL("../../packages/blox/.env", import.meta.url).pathname, processEnv: {}, quiet: true }).parsed ?? {};
+const ENV_PATH = new URL("../../packages/blox/.env", import.meta.url).pathname;
+const ENV = config({ path: ENV_PATH, processEnv: {}, quiet: true }).parsed ?? {};
+if (!ENV.LIVE_RISK_PK) {
+  // Risk Agent (spec §8: VETOER + GUARDIAN) — a test-only key, appended to the gitignored .env like the P4 keys
+  ENV.LIVE_RISK_PK = generatePrivateKey();
+  appendFileSync(ENV_PATH, `LIVE_RISK_PK=${ENV.LIVE_RISK_PK}\n`);
+}
 const need = (k: string) => (ENV[k] as Hex) ?? (() => { throw new Error(`${k} missing in packages/blox/.env (run the P4 live test first)`); })();
 // P6_INDEX picks the owner account index: the gate ends paused, so a rerun the same day needs a fresh business.
 const INDEX = BigInt(process.env.P6_INDEX ?? "1");
@@ -58,8 +64,8 @@ const org: Org = {
   requesters: [addr("LIVE_REQUESTER_PK")],
   fastApprovers: [addr("LIVE_APPROVER_PK")],
   agents: [addr("LIVE_AGENT_PK")],
-  vetoers: [addr("LIVE_REQUESTER_PK"), addr("LIVE_VETOER_PK"), addr("LIVE_APPROVER_PK")],
-  guardians: [addr("LIVE_GUARDIAN_PK")],
+  vetoers: [addr("LIVE_REQUESTER_PK"), addr("LIVE_VETOER_PK"), addr("LIVE_APPROVER_PK"), addr("LIVE_RISK_PK")],
+  guardians: [addr("LIVE_GUARDIAN_PK"), addr("LIVE_RISK_PK")],
 };
 // testnet-sized limits (×0.01): OpenUSD fastCap 5, daily 50, agentCap 2, autoCap 1, agentSwapCap 2; ETH swapCap 0.004
 const OPENUSD_MONTHLY_AUTO = 2_000_000n;
@@ -111,6 +117,9 @@ for (const p of people)
 const apiKey = `nsk_${randomBytes(24).toString("hex")}`; // fresh each run; only its hash is stored
 await db.upsertAgent(sql, { businessId: business.id, name: "Invoice Bot", signerRef: "local:AGENT", address: addr("LIVE_AGENT_PK"), roles: ["AI_AGENT"], apiKeyHash: db.hashApiKey(apiKey) });
 await db.upsertSupplier(sql, { businessId: business.id, name: "CloudHost", address: supplier, autoPay: true });
+await db.upsertSupplier(sql, { businessId: business.id, name: "Acme Design", address: "0x000000000000000000000000000000000000ac3e", autoPay: false });
+const riskKey = `nsk_${randomBytes(24).toString("hex")}`;
+await db.upsertAgent(sql, { businessId: business.id, name: "Risk Agent", signerRef: "local:RISK", address: addr("LIVE_RISK_PK"), roles: ["VETOER", "GUARDIAN"], apiKeyHash: db.hashApiKey(riskKey) });
 
 // ---------------------------------------------------------------- services
 const listen = async (s: import("node:http").Server) => {
@@ -119,7 +128,7 @@ const listen = async (s: import("node:http").Server) => {
   return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
 };
 const signerSecret = randomBytes(32).toString("hex"), orchSecret = randomBytes(32).toString("hex");
-const keys = Object.fromEntries(["REQUESTER", "APPROVER", "VETOER", "GUARDIAN", "AGENT"].map((r) => [`SIGNER_KEY_${r}`, need(`LIVE_${r}_PK`)]));
+const keys = Object.fromEntries(["REQUESTER", "APPROVER", "VETOER", "GUARDIAN", "AGENT", "RISK"].map((r) => [`SIGNER_KEY_${r}`, need(`LIVE_${r}_PK`)]));
 const signer = createSigner({ sql, client, backend: new RoutingBackend({ local: new LocalEnvBackend(keys), privy: new PrivyBackend() }), rpcUrl: ENV.RPC_URL });
 const signerServer = createSignerServer(signer, signerSecret);
 const signerUrl = await listen(signerServer);
@@ -135,11 +144,11 @@ log(`services up · signer ${signerUrl} · orchestrator ${orchUrl}`);
 
 // ---------------------------------------------------------------- callers, exactly as Slack / the portal / an agent would call
 type Res = { status: number; body: any };
-async function call(action: string, actor: { slack: string } | "owner" | "agent", input: Record<string, unknown> = {}): Promise<Res> {
+async function call(action: string, actor: { slack: string } | "owner" | "agent" | "risk", input: Record<string, unknown> = {}): Promise<Res> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   let body: string;
-  if (actor === "agent") {
-    headers.authorization = `Bearer ${apiKey}`;
+  if (actor === "agent" || actor === "risk") {
+    headers.authorization = `Bearer ${actor === "risk" ? riskKey : apiKey}`;
     body = toWire(input);
   } else {
     const a = actor === "owner" ? { kind: "owner", businessId: business.id } : { kind: "slack", teamId: TEAM, userId: actor.slack };
@@ -241,6 +250,7 @@ try {
     return "COMPLETED";
   });
   await check("10.3 agentPay above agentCap", async () => refused(await call("requestPayment", "agent", { to: "CloudHost", token: "OpenUSD", amount: "3" }), "AboveAgentCap"));
+  await check("10.3 agent can't type an address (spec §6.4)", async () => refused(await call("requestPayment", "agent", { to: supplier, token: "OpenUSD", amount: "1" }), "AddressNotAllowed"));
   await check("10.3 agent can't approve", async () => {
     const r = await call("approve", "agent", { requestId: "6f1d3a52-6b0b-4b8e-9d0e-0a8c4b1f2e3d" });
     if (r.status !== 403) throw new Error(`status ${r.status}`);
@@ -261,6 +271,15 @@ try {
     const b = accepted(await call("autoPay", "agent", { to: "CloudHost", token: "OpenUSD", amount: "1", invoice: `${inv}-B` }), "agentAutoPay");
     await terminal(b.id, "COMPLETED");
     return `2nd auto-pay COMPLETED (month = cap 2); 3rd ${refused(await call("autoPay", "agent", { to: "CloudHost", token: "OpenUSD", amount: "1", invoice: `${inv}-C` }), "SupplierMonthlyCap")}`;
+  });
+  await check("10.4 auto-pay only to eligible suppliers", async () => refused(await call("autoPay", "agent", { to: "Acme Design", token: "OpenUSD", amount: "1", invoice: `${inv}-ACME` }), "NotAutoPaySupplier"));
+  await check("10.4 get_policy / list_suppliers views (spec §13.3)", async () => {
+    const v = (await call("overview", "agent")).body;
+    const ousdRow = v.tokens.find((t: any) => t.token === "OpenUSD");
+    const cloud = v.suppliers.find((x: any) => x.name === "CloudHost");
+    if (cloud.monthLeft.OpenUSD !== "0") throw new Error(`CloudHost monthLeft ${JSON.stringify(cloud.monthLeft)}`);
+    if (ousdRow.leftToday.autoPay !== "1") throw new Error(`autoPay left today ${ousdRow.leftToday.autoPay}`);
+    return `CloudHost month left ${cloud.monthLeft.OpenUSD} OpenUSD · auto-pay left today ${ousdRow.leftToday.autoPay} · agent caps ${JSON.stringify({ agentPay: ousdRow.caps.agentPay, autoPay: ousdRow.caps.autoPay })} · lock ${v.timeLock.text}`;
   });
   await check("10.4 staff can't auto-pay", async () => refused(await call("autoPay", SARAH, { to: "CloudHost", token: "OpenUSD", amount: "1", invoice: `${inv}-S` }), "MissingRole"));
 
@@ -298,11 +317,26 @@ try {
     save({ releaseLater: [...((state.releaseLater as unknown[]) ?? []), { requestId: t.body.id, fn: "setSwapParams", txId: t.body.blox_tx_id, releaseAt: t.body.release_at }] });
     return `PENDING txId ${t.body.blox_tx_id}, release after ${new Date(t.body.release_at).toISOString()}`;
   });
+  await check("config: Risk Agent vetoes a pending setting change (spec §8.1)", async () => {
+    const r = await call("ownerRequest", "owner", { fn: "setSwapParams", args: [50, 5] });
+    const t = await call("trackOwnerTx", "owner", { requestId: r.body.request.id, hash: await ownerSends(r.body.tx) });
+    if (t.body.status !== "PENDING") throw new Error(`tracked as ${t.body.status}`);
+    accepted(await call("veto", "risk", { requestId: t.body.id, reason: "agent swap count lowered without a ticket" }), "setSwapParams");
+    await terminal(t.body.id, "CANCELLED");
+    return "setSwapParams vetoed → CANCELLED";
+  });
+  await check("config: Invoice Bot can't veto", async () => refused(await call("veto", "agent", { requestId: (state.releaseLater as { requestId: string }[]).at(-1)!.requestId }), "MissingRole"));
   await check("config: Sarah can't change settings", async () => refused(await call("ownerRequest", SARAH, { fn: "setSwapParams", args: [50, 12] }), "MissingRole"));
 
   // 10.7 pause (last), refused while paused, unpause requested
-  await check("10.7 Meera pauses", async () => {
-    const req = accepted(await call("pause", MEERA, { reason: "gate test" }), "pause");
+  await check("10.7 Invoice Bot can't pause", async () => refused(await call("pause", "agent", { reason: "x" }), "MissingRole"));
+  await check("10.7 Risk Agent pauses (GUARDIAN, spec §10.7)", async () => {
+    const req = accepted(await call("pause", "risk", { reason: "burst of odd auto-payments" }), "pause");
+    await terminal(req.id, "COMPLETED");
+    return "COMPLETED";
+  });
+  await check("10.7 Meera (human guardian) can pause too", async () => {
+    const req = accepted(await call("pause", MEERA, { reason: "confirming" }), "pause");
     await terminal(req.id, "COMPLETED");
     return "COMPLETED";
   });
