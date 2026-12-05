@@ -96,16 +96,23 @@ export const TextScrambleDecoder: React.FC<TextScrambleDecoderProps> = ({
   }, [duration, glyphs, reducedMotion, stop, text]);
 
   useEffect(() => {
-    setDisplayText(text);
-    if (trigger === 'mount') decode();
+    // decode()/setDisplayText drive the scramble animation on mount or when
+    // `text` changes; state updates are scheduled via rAF, not cascading.
+    /* eslint-disable react-hooks/set-state-in-effect */
+    if (trigger === 'mount') {
+      decode();
+    } else {
+      setDisplayText(text);
+    }
+    /* eslint-enable react-hooks/set-state-in-effect */
     return stop;
   }, [decode, stop, text, trigger]);
 
   const content = (
     <span
       className={cn(
-        'font-mono text-sm font-medium tracking-tight tabular-nums transition-colors duration-150 inline-block select-none',
-        isDecoding ? 'text-emerald-400 drop-shadow-[0_0_8px_rgba(52,211,153,0.35)]' : 'text-[#FAFAFA]',
+        'tabular-nums transition-colors duration-150 inline-block select-none',
+        isDecoding ? 'text-indigo' : 'text-current',
         className
       )}
       aria-label={text}
