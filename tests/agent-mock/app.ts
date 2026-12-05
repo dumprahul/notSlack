@@ -71,30 +71,60 @@ async function handleUserText(
   if (result.type === "needs_approval") {
     // create the pending tx now so the buttons have an id to act on
     const tx = await createPayment(result.args);
+    const { recipient, amount, token } = result.args;
     await say({
       thread_ts: threadTs,
-      text: result.preview,
+      text: result.preview, // fallback for notifications / screen readers
       blocks: [
         {
-          type: "section",
-          text: {
-            type: "mrkdwn",
-            text: `*🔔 Payment request*\n${result.preview}\n_Gas: sponsored (mock)_`,
-          },
+          type: "header",
+          text: { type: "plain_text", text: "💸 Payment Request", emoji: true },
         },
+        {
+          type: "section",
+          fields: [
+            { type: "mrkdwn", text: "*From*" },
+            { type: "mrkdwn", text: "*To*" },
+            { type: "mrkdwn", text: "🏦 Treasury" },
+            { type: "mrkdwn", text: `${recipient}` },
+            { type: "mrkdwn", text: "*Amount*" },
+            { type: "mrkdwn", text: "*Network*" },
+            { type: "mrkdwn", text: `*${amount.toLocaleString()} ${token}*` },
+            { type: "mrkdwn", text: "Base" },
+          ],
+        },
+        {
+          type: "context",
+          elements: [
+            {
+              type: "mrkdwn",
+              text: `⛽ Gas sponsored · ⚡ ~2s · 🧪 mock · \`${tx.id}\``,
+            },
+          ],
+        },
+        { type: "divider" },
         {
           type: "actions",
           elements: [
             {
               type: "button",
-              text: { type: "plain_text", text: "Approve" },
+              text: { type: "plain_text", text: "Approve Payment", emoji: true },
               style: "primary",
               action_id: "approve_payment",
               value: tx.id, // <- carry the tx id to the button handler
+              confirm: {
+                title: { type: "plain_text", text: "Confirm payment" },
+                text: {
+                  type: "mrkdwn",
+                  text: `Send *${amount.toLocaleString()} ${token}* to ${recipient}?`,
+                },
+                confirm: { type: "plain_text", text: "Approve Payment" },
+                deny: { type: "plain_text", text: "Cancel" },
+              },
             },
             {
               type: "button",
-              text: { type: "plain_text", text: "Reject" },
+              text: { type: "plain_text", text: "Cancel", emoji: true },
               style: "danger",
               action_id: "reject_payment",
               value: tx.id,
