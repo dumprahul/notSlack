@@ -2,7 +2,6 @@
 
 import { AppTopbar } from "../../components/app/AppTopbar";
 import { InteractiveAreaChart } from "@/components/ui/interactive-area-chart";
-import { AnimatedNumber } from "@/components/ui/animated-number";
 import {
   BALANCES,
   POLICIES,
@@ -102,20 +101,8 @@ export default function TreasuryPage() {
         {/* main column */}
         <div className="flex flex-col gap-5">
           <Card className="p-5">
-            <p className="flex items-center gap-1.5 text-[13px] text-ink-muted">
-              Total treasury value
-            </p>
-            <div className="mt-1 flex items-baseline gap-3">
-              <span className="font-serif text-4xl tracking-[-0.01em] text-ink">
-                <AnimatedNumber value={TREASURY_USD} prefix="$" decimals={2} />
-              </span>
-              <span className="flex items-center gap-1 text-[14px] font-medium text-[#15803d]">
-                <ArrowUpRight className="h-4 w-4" /> +$8,340 · 30d
-              </span>
-            </div>
-            <div className="mt-4 h-[260px]">
-              <InteractiveAreaChart data={data} />
-            </div>
+            <h2 className="eyebrow mb-3 text-ink-subtle">Total treasury value · 30 days</h2>
+            <InteractiveAreaChart data={data} height={260} title="Treasury value" />
           </Card>
 
           <Card className="p-5">

@@ -184,32 +184,13 @@ export default function DashboardPage() {
         {/* right column */}
         <div className="flex flex-col gap-5">
           <Card className="p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-[17px] font-semibold text-ink">Treasury tracking</h2>
-              <span className="rounded-md border border-hairline px-2 py-1 font-mono text-[11px] text-ink-muted">
-                30 days
-              </span>
-            </div>
-            <p className="mt-1 text-[13px] text-ink-muted">
-              Net value across USDC · OpenUSD · ETH
-            </p>
-            <div className="mt-4 h-[200px]">
-              <InteractiveAreaChart data={trackingData} />
-            </div>
+            <h2 className="eyebrow mb-3 text-ink-subtle">Treasury tracking · USDC · OpenUSD · ETH</h2>
+            <InteractiveAreaChart data={trackingData} height={200} title="Net value" />
           </Card>
 
           <Card className="p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-[17px] font-semibold text-ink">
-                Spending <span className="font-normal text-ink-subtle">this month</span>
-              </h2>
-              <span className="rounded-md border border-hairline px-2 py-1 font-mono text-[11px] text-ink-muted">
-                vs last month
-              </span>
-            </div>
-            <div className="mt-4 h-[200px]">
-              <InteractiveAreaChart data={spendData} />
-            </div>
+            <h2 className="eyebrow mb-3 text-ink-subtle">Spending</h2>
+            <InteractiveAreaChart data={spendData} height={200} title="Spent" />
           </Card>
 
           <Card className="p-5">
