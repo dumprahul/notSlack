@@ -44,7 +44,20 @@ export type SectionProps = {
   /** In settings view a section is read-only until its Edit is pressed. */
   readOnly?: boolean;
   card?: CardControls;
+  /** When set, this section has a queued veto-window change (new value shown). */
+  pendingDiff?: string[];
 };
+
+/** Strip shown at the top of a veto section whose change is awaiting the window. */
+export function PendingStrip({ diff }: { diff?: string[] }) {
+  if (!diff || diff.length === 0) return null;
+  return (
+    <div className="flex items-center gap-2 border-b border-indigo/30 bg-indigo/[0.05] px-5 py-2 text-[12px] text-indigo">
+      <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo" />
+      New value shown · awaiting 24h veto window ({diff.length} change{diff.length > 1 ? "s" : ""})
+    </div>
+  );
+}
 
 const SECONDS = { "24 hours": 86_400, "48 hours": 172_800, "7 days": 604_800, "30 days": 2_592_000, "90 days": 7_776_000 };
 const labelForSeconds = (s: number) => Object.entries(SECONDS).find(([, v]) => v === s)?.[0] ?? `${Math.round(s / 86_400)} days`;
@@ -175,7 +188,7 @@ const LIMIT_GROUPS: { title: string; rows: { key: keyof TokenPolicy; label: stri
   },
 ];
 
-export function TokensSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
+export function TokensSection({ config, setConfig, mode, readOnly, card, pendingDiff }: SectionProps) {
   const ro = !!readOnly;
   const setTok = (t: Token, patch: Partial<TokenPolicy>) =>
     setConfig((c) => ({ ...c, tokens: { ...c.tokens, [t]: { ...c.tokens[t], ...patch } } }));
@@ -211,6 +224,7 @@ export function TokensSection({ config, setConfig, mode, readOnly, card }: Secti
       desc="Per-token caps enforced by the BusinessTreasury contract. Amounts are whole tokens."
       {...card}
     >
+      <PendingStrip diff={pendingDiff} />
       {!ro && (
         <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-5 py-3">
           <button onClick={useDefaults} className="flex items-center gap-1.5 rounded-lg border border-hairline bg-white px-3 py-1.5 text-[12px] text-ink hover:border-indigo">
@@ -321,7 +335,7 @@ export function TokensSection({ config, setConfig, mode, readOnly, card }: Secti
 
 /* --------------------------- §5 Suppliers --------------------------------- */
 
-export function SuppliersSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
+export function SuppliersSection({ config, setConfig, mode, readOnly, card, pendingDiff }: SectionProps) {
   const ro = !!readOnly;
   const setSupplier = (i: number, patch: Partial<(typeof config.suppliers)[number]>) =>
     setConfig((c) => {
@@ -336,6 +350,7 @@ export function SuppliersSection({ config, setConfig, mode, readOnly, card }: Se
       desc="Money can only go to approved suppliers. Staff and agents pick them by name, never by address."
       {...card}
     >
+      <PendingStrip diff={pendingDiff} />
       <FieldRow
         label="Agent auto-pay (whole business)"
         hint="Master switch. Off blocks every agent auto-payment."
@@ -398,7 +413,7 @@ export function SuppliersSection({ config, setConfig, mode, readOnly, card }: Se
 
 /* ------------------------------ §6 Swaps ---------------------------------- */
 
-export function SwapsSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
+export function SwapsSection({ config, setConfig, mode, readOnly, card, pendingDiff }: SectionProps) {
   const ro = !!readOnly;
   const setPool = (pair: PoolPair, patch: Partial<{ staff: boolean; agent: boolean }>) =>
     setConfig((c) => ({ ...c, pools: { ...c.pools, [pair]: { ...c.pools[pair], ...patch } } }));
@@ -409,6 +424,7 @@ export function SwapsSection({ config, setConfig, mode, readOnly, card }: Sectio
       desc="Only the three guarded notSlack pools. Output always stays in the vault."
       {...card}
     >
+      <PendingStrip diff={pendingDiff} />
       <div className="overflow-x-auto border-b border-hairline">
         <table className="w-full min-w-[480px] text-[13px]">
           <thead>
