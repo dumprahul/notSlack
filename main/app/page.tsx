@@ -2,6 +2,7 @@ import { SiteNav } from "./components/SiteNav";
 import { Hero } from "./components/Hero";
 import { TrustedBy } from "./components/TrustedBy";
 import { Problem } from "./components/Problem";
+import { Features } from "./components/Features";
 
 export default function Home() {
   return (
@@ -11,7 +12,7 @@ export default function Home() {
         <Hero />
         <TrustedBy />
         <Problem />
-        <section id="features" />
+        <Features />
         <section id="blocks" />
         <section id="product" />
         <section id="faq" />
