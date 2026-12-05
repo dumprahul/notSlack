@@ -8,13 +8,14 @@ import {Currency} from "v4-core/types/Currency.sol";
 import {AggregatorV3Interface} from "../../src/interfaces/AggregatorV3Interface.sol";
 import {BusinessTreasury} from "../../src/BusinessTreasury.sol";
 import {UniswapV4Adapter} from "../../src/UniswapV4Adapter.sol";
+import {TreasuryGuardHook} from "../../src/TreasuryGuardHook.sol";
 import {PoolSeeder} from "../../src/test-helpers/PoolSeeder.sol";
 import {DeployCore} from "../../script/DeployCore.sol";
 import {BaseSepolia} from "../../script/Config.sol";
 import {SeedCore} from "../../script/SeedCore.sol";
 
 /// @notice Full stack on a live Base Sepolia fork: real Circle USDC, real Chainlink ETH/USD,
-///         real Uniswap v4 PoolManager. Runs the same deploy code as script/Deploy.s.sol.
+///         real Uniswap v4 PoolManager, TreasuryGuardHook pools. Runs the same deploy code as script/Deploy.s.sol.
 ///
 ///   RUN_FORK_TESTS=true forge test --match-path "test/fork/*" -vv
 ///   (uses BASE_SEPOLIA_RPC_URL, or the public https://sepolia.base.org)
@@ -49,12 +50,14 @@ contract BaseSepoliaForkTest is Test, DeployCore, SeedCore {
                 ethMaxStaleness: 6 hours,
                 stableMaxStaleness: 1 hours,
                 oracleOwner: address(this)
-            })
+            }),
+            _defaultGuard(address(this))
         );
 
-        ethUsdc = BaseSepolia.ethUsdc();
-        ethOusd = BaseSepolia.ethOusd(address(d.openUSD));
-        usdcOusd = BaseSepolia.usdcOusd(address(d.openUSD));
+        // The TreasuryGuardHook pools (fresh pool ids, so they start at the oracle price on any fork block).
+        ethUsdc = BaseSepolia.ethUsdc(address(d.guardHook));
+        ethOusd = BaseSepolia.ethOusd(address(d.openUSD), address(d.guardHook));
+        usdcOusd = BaseSepolia.usdcOusd(address(d.openUSD), address(d.guardHook));
 
         // Liquidity provider funds: ETH via deal, real USDC borrowed from the PoolManager's balance (fork only).
         vm.deal(address(this), 100 ether);
@@ -218,9 +221,19 @@ contract BaseSepoliaForkTest is Test, DeployCore, SeedCore {
         assertGe(out, 149e6);
     }
 
-    function test_fork_oracleFloorBlocksMispricedPool() public fork {
-        // Oracle jumps 10% above the pool price → selling ETH into the pool is below the floor.
+    function test_fork_guardHookBlocksMispricedPool() public fork {
+        // Oracle jumps 10% above the pool price → the hook refuses before any trade (beyond its 1.5% bound).
         _mockEthUsd(int256(_ethPrice() * 110 / 100 * 100));
+        bytes32 id = _id();
+        uint64 dl = _dl();
+        vm.prank(gov);
+        vm.expectPartialRevert(TreasuryGuardHook.PriceDeviation.selector);
+        vault.swap(id, ethUsdc, true, 0.1 ether, dl);
+    }
+
+    function test_fork_oracleFloorBlocksSmallerDrift() public fork {
+        // Oracle +1% (inside the hook's 1.5% bound) → the hook lets it through, the adapter's 0.5% floor refuses.
+        _mockEthUsd(int256(_ethPrice() * 101 / 100 * 100));
         bytes32 id = _id();
         uint64 dl = _dl();
         vm.prank(gov);
