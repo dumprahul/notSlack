@@ -10,7 +10,9 @@ import {PoolSeeder} from "../src/test-helpers/PoolSeeder.sol";
 import {BaseSepolia} from "./Config.sol";
 
 /// @notice Push any pool that drifted more than REBALANCE_THRESHOLD_BPS back to the oracle price.
-///         Run before a demo so swaps clear the adapter's oracle floor.
+///         Run before a demo so swaps clear the adapter's oracle floor and the guard hook's deviation check.
+///         Covers the plain pools and, once deployed, the TreasuryGuardHook pools (only the wired PoolSeeder
+///         may swap in those, so this must use deployments' current `PoolSeeder`).
 ///
 ///   forge script script/Rebalance.s.sol --rpc-url base_sepolia --broadcast
 contract Rebalance is Script {
@@ -31,6 +33,12 @@ contract Rebalance is Script {
         _check(seeder, BaseSepolia.ethUsdc(), threshold, address(ousd), maxEth, maxUsdc, "ETH/USDC");
         _check(seeder, BaseSepolia.ethOusd(address(ousd)), threshold, address(ousd), maxEth, maxUsdc, "ETH/OpenUSD");
         _check(seeder, BaseSepolia.usdcOusd(address(ousd)), threshold, address(ousd), maxEth, maxUsdc, "USDC/OpenUSD");
+        if (vm.keyExistsJson(json, ".TreasuryGuardHook")) {
+            address hook = vm.parseJsonAddress(json, ".TreasuryGuardHook");
+            _check(seeder, BaseSepolia.ethUsdc(hook), threshold, address(ousd), maxEth, maxUsdc, "guarded ETH/USDC");
+            _check(seeder, BaseSepolia.ethOusd(address(ousd), hook), threshold, address(ousd), maxEth, maxUsdc, "guarded ETH/OpenUSD");
+            _check(seeder, BaseSepolia.usdcOusd(address(ousd), hook), threshold, address(ousd), maxEth, maxUsdc, "guarded USDC/OpenUSD");
+        }
         vm.stopBroadcast();
     }
 

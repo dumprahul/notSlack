@@ -26,8 +26,12 @@ library BaseSepolia {
     int24 internal constant STABLE_SPACING = 1;
 
     function key(address a, address b, uint24 fee, int24 spacing) internal pure returns (PoolKey memory) {
+        return key(a, b, fee, spacing, address(0));
+    }
+
+    function key(address a, address b, uint24 fee, int24 spacing, address hook) internal pure returns (PoolKey memory) {
         (address c0, address c1) = a < b ? (a, b) : (b, a);
-        return PoolKey(Currency.wrap(c0), Currency.wrap(c1), fee, spacing, IHooks(address(0)));
+        return PoolKey(Currency.wrap(c0), Currency.wrap(c1), fee, spacing, IHooks(hook));
     }
 
     function ethUsdc() internal pure returns (PoolKey memory) {
@@ -40,5 +44,18 @@ library BaseSepolia {
 
     function usdcOusd(address ousd) internal pure returns (PoolKey memory) {
         return key(USDC, ousd, STABLE_FEE, STABLE_SPACING);
+    }
+
+    // Guarded pools: same pairs, fees and spacings, but run through TreasuryGuardHook (different pool ids).
+    function ethUsdc(address hook) internal pure returns (PoolKey memory) {
+        return key(ETH, USDC, ETH_USDC_FEE, ETH_USDC_SPACING, hook);
+    }
+
+    function ethOusd(address ousd, address hook) internal pure returns (PoolKey memory) {
+        return key(ETH, ousd, ETH_OUSD_FEE, ETH_OUSD_SPACING, hook);
+    }
+
+    function usdcOusd(address ousd, address hook) internal pure returns (PoolKey memory) {
+        return key(USDC, ousd, STABLE_FEE, STABLE_SPACING, hook);
     }
 }
