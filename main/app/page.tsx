@@ -1,5 +1,6 @@
 import { SiteNav } from "./components/SiteNav";
 import { Hero } from "./components/Hero";
+import { TrustedBy } from "./components/TrustedBy";
 
 export default function Home() {
   return (
@@ -7,7 +8,7 @@ export default function Home() {
       <SiteNav />
       <main className="flex flex-col">
         <Hero />
-        <section id="trusted" />
+        <TrustedBy />
         <section id="problem" />
         <section id="features" />
         <section id="blocks" />
