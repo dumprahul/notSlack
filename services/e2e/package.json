@@ -1,0 +1,26 @@
+{
+  "name": "@notslack/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end gates that run real services against Base Sepolia.",
+  "scripts": {
+    "gate:p5": "tsx p5-gate.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@notslack/blox": "0.1.0",
+    "@notslack/db": "0.1.0",
+    "@notslack/indexer": "0.1.0",
+    "@notslack/relayer": "0.1.0",
+    "@notslack/shared": "0.1.0",
+    "@notslack/signer": "0.1.0",
+    "dotenv": "18.0.10",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}
