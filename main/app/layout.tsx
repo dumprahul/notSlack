@@ -30,6 +30,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="en"
       className={`${lora.variable} ${spaceMono.variable} ${inter.variable} h-full antialiased`}
+      // Browser extensions add attributes to <html> before hydration; ignore those diffs (this element only).
+      suppressHydrationWarning
     >
       <body className="min-h-full flex flex-col">{children}</body>
     </html>
