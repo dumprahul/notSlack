@@ -1,0 +1,253 @@
+# notSlack — Build Plan & Tracker
+
+> Source of truth for **what we build, in what order, and how we know it's done.**
+> Specs: [`notSlack Spec v2.docx`](./notSlack%20Spec%20v2.docx) · Protocol notes: [`bloxchain-reference.md`](./bloxchain-reference.md)
+> Network: **Base Sepolia (84532) only.** Golden rule: **every treasury action goes through the Bloxchain account `0xGov`; the vault is `onlyGov`.**
+
+Tick boxes as work lands. Each phase has an **exit gate**. Don't start a phase until the gates it depends on are green.
+
+---
+
+## 0. Progress at a glance
+
+| # | Phase | Depends on | Status |
+|---|-------|-----------|--------|
+| P0 | Decisions, repo, accounts | — | ⬜ |
+| P1 | Bloxchain spike on Base Sepolia | P0 | ⬜ |
+| P2 | Smart contracts + Foundry tests | P0 (P1 for integration tests) | ⬜ |
+| P3 | Deploy + seed Uniswap v4 pools | P2 | ⬜ |
+| P4 | `@notslack/blox` integration library | P1, P3 | ⬜ |
+| P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ⬜ |
+| P6 | Orchestrator + core flows (§10) | P5 | ⬜ |
+| P7 | Portal onboarding (steps 1–9) | P4, P5 | ⬜ |
+| P8 | Slack app (production version of agent-mock) | P6 | ⬜ |
+| P9 | MCP server + agents (Invoice Bot, Risk Agent) | P6 | ⬜ |
+| P10 | E2E, security pass, demo rehearsal | P7, P8, P9 | ⬜ |
+
+**Critical path:** P0 → P1 → P4 → P5 → P6 → P8/P9 → P10.
+P2/P3 run **in parallel** with P1 (contracts don't need Bloxchain to compile or unit-test).
+P8 UI work can start early by pointing the existing `tests/agent-mock` cards at the mock backend.
+
+---
+
+## P0 · Decisions, repo, accounts
+
+### Decisions to lock before code (from `bloxchain-reference.md` §7.3)
+- [ ] **Backup broadcaster:** Meera is recovery, and recovery ≠ broadcaster. Choose one: (a) Meera gets a second wallet as broadcaster, (b) drop the backup broadcaster for the MVP, (c) a separate ops wallet. *Default for MVP: (b).*
+- [ ] **Onboarding step 3:** only one broadcaster at mint. Any extra broadcaster is a later request+approve.
+- [ ] **Agent kill-switch = `REVOKE_WALLET`**, because gates are permanent. Design roles so that revoking the wallet alone fully disables the agent.
+- [ ] **Config batches are instant** (no 24h). Accept for the MVP and have the Risk Agent alert on any guard/role batch. Write this into the threat model.
+- [ ] **Agent one-sig path:** a documented deviation from Bloxchain's "a human broadcasts" guidance, bounded by the vault caps.
+- [x] **Second stablecoin = `OpenUSD`** (decided 2026-12-05). Replaces the spec's MockUSDT/USDT everywhere on testnet: assets are **USDC, OpenUSD, ETH**. Anyone can mint it (no faucet cap). In Slack/MCP the token is called `OpenUSD`. Mainnet would swap in a real stablecoin.
+- [ ] **Pin versions:** `@bloxchain/sdk@2.x`, `@bloxchain/contracts@2.x`, address catalog `createx-v1.1.0`.
+- [ ] **Monorepo tooling:** npm workspaces (matches the existing `tests/agent-mock`) + Foundry for contracts.
+
+### Repo layout (target)
+```
+notSlack/
+├─ architecture/            # spec, references, this plan
+├─ contracts/               # Foundry: src/, test/, script/
+├─ packages/
+│  ├─ blox/                 # @notslack/blox — Bloxchain calls, constants, action sets
+│  ├─ shared/               # types, token/amount utils, zod schemas, config loader
+│  └─ db/                   # Postgres schema + migrations + typed queries
+├─ services/
+│  ├─ api/                  # Slack Gateway + Identity + Orchestrator (HTTP)
+│  ├─ signer/               # Signer Service (Privy) — isolated process
+│  ├─ relayer/              # Broadcaster, per-signer nonce queues (BullMQ)
+│  ├─ indexer/              # TransactionEvent + vault events → DB + Slack
+│  └─ agents/               # Agent Runtime + MCP server
+├─ apps/
+│  ├─ portal/               # Next.js onboarding
+│  └─ slack/                # Bolt app (UI from tests/agent-mock)
+├─ spike/                   # P1 throwaway scripts (kept for reference)
+└─ tests/                   # existing prototypes (agent-mock, slack-bolt)
+```
+
+### Accounts and keys (never commit; `.env.example` only)
+- [ ] Base Sepolia RPC (Alchemy/QuickNode) + faucet ETH and USDC for the deployer, relayer and test wallets
+- [ ] Privy app: embedded wallets (owner, recovery) + server wallets (team, agents) + authorization keys
+- [ ] Slack app (bot `nS Treasury`): signing secret, bot token, slash command `/treasury`, interactivity URL
+- [ ] Postgres + Redis (local via docker-compose)
+- [ ] Anthropic API key for the agents
+- [ ] Chainlink ETH/USD feed address on Base Sepolia (record it in §4.5 of the spec)
+
+**Exit gate:** decisions recorded here, skeleton repo builds (`npm run build`, `forge build`), `.env.example` lists every variable.
+
+---
+
+## P1 · Bloxchain spike (de-risk before vault code)
+
+Throwaway scripts in `spike/` using viem + `@bloxchain/sdk@2`. Each item is answered by a **tx hash or a revert reason**, recorded below.
+
+- [ ] Mint a `BasicAccount` via the official `BasicFactory` (`0xd0B7…8Da8`) from a Privy embedded EOA (~16.16M gas; check the passkey UX)
+- [ ] Can the recovery wallet also be a broadcaster? Can it hold a custom role (GUARDIAN)?
+- [ ] `REGISTER_FUNCTION` for an external selector (a dummy `pay(...)`) with a **delay-only** action set, and another with a **one-sig-only** set
+- [ ] `ADD_TARGET_TO_WHITELIST` for a dummy target, then `executeWithTimeLock` end to end, including the correct `handlerForSelectors` gate per custom role
+- [ ] **Whitelist a not-yet-deployed address** (the CREATE2-predicted vault)
+- [ ] Signed approve (EIP-712 raw digest) from a **Privy server wallet** verifies on-chain
+- [ ] Signed cancel on a delayed request
+- [ ] Target revert → inner status `FAILED`; decode the reason from `TxExecutionResult`
+- [ ] `isGrantRevocable` on custom schemas; `REVOKE_WALLET` kills the agent path
+- [ ] Read the `MAX_BATCH_SIZE` value; split the guard and role batches if needed
+- [ ] Exact v2 SDK names and handler selectors for meta approve and meta cancel
+- [ ] Min time lock is really 1 day on the official BasicAccount (no 1h option)
+
+**Exit gate:** every box ticked with evidence. Update `bloxchain-reference.md` §7.4 and spec §16. Any "no" answer triggers a spec change before P4.
+
+---
+
+## P2 · Smart contracts (`contracts/`, Foundry)
+
+Solidity 0.8.x, OpenZeppelin (SafeERC20, ReentrancyGuard, Clones). Spec §11.
+
+- [ ] `OpenUSD` — ERC-20 test stablecoin (name `OpenUSD`, symbol `OpenUSD`, 6 decimals). Replaces MockUSDT. **Open mint:** `mint(address to, uint256 amount)` is public with no access control, so anyone (team, agents, demo users, scripts) can mint test tokens. Testnet only.
+- [ ] `StableOracle` — fixed 1.00 USDC/USD and OpenUSD/USD (testnet)
+- [ ] `OracleRouter` — Chainlink ETH/USD with a staleness check + stables via StableOracle; `quote(tIn, tOut, amt)` handles decimals
+- [ ] `BusinessTreasury` — `initialize`, per-token `TokenPolicy`, `pay` / `payLarge` / `agentPay` / `agentAutoPay` / `swap` / `agentSwap`, setters, `pause` / `unpause`, daily `spent` buckets, `usedRequest`, `invoicePaid`, native ETH `receive`
+- [ ] `BusinessFactory` — `predictVault(gov)`, `createBusiness` (msg.sender = gov), CREATE2 clone
+- [ ] `UniswapV4Adapter` — `onlyVault`, typed params only, oracle floor, native ETH as currency0, output returned to the vault
+- [ ] Events the Indexer needs: `Paid`, `Swapped`, `PolicySet`, `RecipientSet`, `Paused`/`Unpaused`, `BusinessCreated`
+
+### Must-pass tests (spec §14.1)
+- [ ] **Invariant:** no non-gov caller ever changes vault state (fuzzed handler, `nonGovSuccesses == 0`)
+- [ ] Factory: only gov creates; vault lands at `predictVault`
+- [ ] Per token: `pay` at cap passes, cap+1 reverts; `payLarge` at/below cap reverts
+- [ ] `agentAutoPay`: disabled / not supplier / monthly cap / duplicate invoice → revert
+- [ ] `agentSwap`: non-agent pool / cap / daily budget / 11th swap → revert; output stays in vault
+- [ ] Native ETH pay and swap both directions; failed ETH send reverts
+- [ ] Pause blocks every money function
+- [ ] Fork tests against Base Sepolia for the adapter with real v4 PoolManager
+
+**Exit gate:** `forge test` green incl. invariants + fork tests; coverage on vault ≥ 90%.
+
+---
+
+## P3 · Deploy + seed (Base Sepolia)
+
+- [ ] `script/Deploy.s.sol`: OpenUSD → StableOracle → OracleRouter → Treasury impl → Factory → Adapter (register factory as vault source)
+- [ ] Verify all on Basescan; write addresses into spec §4.6 and `packages/shared/addresses.ts`
+- [ ] `script/SeedPools.s.sol`: ETH/USDC 0.05%, ETH/OpenUSD 0.05%, USDC/OpenUSD 0.01% (mint OpenUSD for liquidity directly) — no hooks, priced near the Chainlink ETH price
+- [ ] Rebalance script (keeps pools within slippage of the oracle, or demo swaps revert)
+- [ ] Re-check the Uniswap v4 addresses (spec §4.3) before deploying
+
+**Exit gate:** a manual `swapExactIn` through the adapter (from a test vault) succeeds for all 3 pools, both directions.
+
+---
+
+## P4 · `@notslack/blox` integration library
+
+Wraps the SDK (spec §12). Pure functions + viem clients; no business logic.
+
+- [ ] Constants: addresses, role hashes, selectors (`SEL.pay`, …), `TxAction` enum
+- [ ] Action sets per vault function (§12.2): SIGNED, ONE_SIG, DELAY_ONLY
+- [ ] `buildGuardConfig(vault)` → `REGISTER_FUNCTION` + `ADD_TARGET_TO_WHITELIST` batches (split by `MAX_BATCH_SIZE`)
+- [ ] `buildRoleConfig(org)` → `CREATE_ROLE`, `ADD_WALLET`, `ADD_FUNCTION_TO_ROLE` (incl. **gates**)
+- [ ] `createVaultThroughGov` (§12.5)
+- [ ] Meta-tx builders: request+approve (one-sig), approve signed, cancel signed (veto), with EIP-712 digests for Privy raw signing
+- [ ] `executeWithTimeLock` request (payLarge, setters, unpause)
+- [ ] `readBack(gov, vault)` — verifies roles, gates, whitelist and vault policy before funding (§12.9)
+- [ ] `waitForTransactionAndAssertInner` used on every write; inner `FAILED` → typed error with decoded vault reason
+
+**Exit gate:** an integration test on Base Sepolia runs onboarding steps 3, 4, 7 and 8 from a script and `readBack` passes.
+
+---
+
+## P5 · Backend core (`services/*`, `packages/db`)
+
+- [ ] **DB schema** (spec §13.4): `business`, `token_policy`, `member`, `agent`, `request`, `approval`, `execution`, `audit_event`. The DB is a cache; the chain is the truth.
+- [ ] **Identity:** Slack user ↔ wallet ↔ roles ↔ business
+- [ ] **Signer Service** (isolated process): Privy authorization keys (KMS in prod, env locally); signs **only fixed intent types**; Privy policies restrict signing to `0xGov`
+- [ ] **Relayer:** BullMQ queue **per signer nonce**; submit, retry, gas drip; handle expired signatures blocking later ones (re-sign flow)
+- [ ] **Indexer:** watch `TransactionEvent` + vault events; decode inner status; update `request`/`execution`; emit Slack update jobs
+- [ ] Audit log for every action
+
+**Exit gate:** a scripted `pay` request goes Orchestrator stub → Signer → Relayer → chain → Indexer marks `COMPLETED`, and a forced cap breach is marked `FAILED` with the vault reason.
+
+---
+
+## P6 · Orchestrator + core flows (spec §10)
+
+Picks the vault function by token + amount + actor. Each flow has an E2E test on Base Sepolia.
+
+- [ ] 10.1 Small payment: Sarah requests → Priya one-click → `pay`
+- [ ] 10.2 Large payment: `payLarge` delayed 24h (deadline ~72h), veto window, release
+- [ ] 10.3 Agent payment: `agentPay`, a human approves
+- [ ] 10.4 Agent auto-payment: `agentAutoPay`, no human, supplier monthly cap
+- [ ] 10.5 Agent swap: `agentSwap`, one-sig
+- [ ] 10.6 Staff swap incl. ETH: `swap`
+- [ ] 10.7 Emergency pause (GUARDIAN one-sig); unpause delayed 24h
+- [ ] Veto = signed cancel on a pending delayed request
+- [ ] Config changes (`setRecipient`, `setTokenPolicy`, `setPool`, `setAutoPay`) as delayed requests
+
+**Exit gate:** all flows pass E2E; every rejection path shows the vault's reason.
+
+---
+
+## P7 · Portal (`apps/portal`, Next.js)
+
+Onboarding steps 1–9 (spec §9), with Arjun's passkey taps kept to a minimum.
+
+- [ ] 1 Sign up (Privy) · 2 Rules + tokens · 3 Mint Bloxchain account (single broadcaster = Relayer)
+- [ ] 4 Guard config · 5 Connect Slack (OAuth) · 6 Team + agents (server wallets)
+- [ ] 7 Roles · 8 Create vault through `0xGov` (predicted address shown up front) · 9 Test + readBack
+- [ ] Post-launch settings page (submits delayed config changes)
+- [ ] Show the real tap count (batch splitting may push it above 4)
+
+**Exit gate:** a fresh org (Nimbus Labs, spec §17 config) is fully onboarded from a browser, and `readBack` is green.
+
+---
+
+## P8 · Slack app (`apps/slack`)
+
+Promote the card/modal work from `tests/agent-mock` (layered cards, swap modal, pending/history reads).
+
+- [ ] Gateway: verify signature + timestamp, dedupe retries, ack < 3s, enqueue
+- [ ] `/treasury pay | swap | balance | pending | policies | pause`
+- [ ] Buttons: Approve, Reject, Veto ✋, Pause auto-pay, View on-chain
+- [ ] Live status updates from the Indexer (pending → executing → ✅ / ❌ with reason)
+- [ ] Countdown cards for delayed requests; FYI posts for agent auto-actions
+- [ ] Config-change alerts (guard/role batches)
+
+**Exit gate:** forged signature / stale timestamp / double click do nothing; all §10 flows can be driven from Slack.
+
+---
+
+## P9 · MCP server + agents (`services/agents`)
+
+- [ ] MCP tools (spec §13.3): `get_balances`, `get_policy`, `list_suppliers`, `request_payment`, `auto_pay`, `swap`, `list_pending`, `veto`, `pause`
+- [ ] Per-agent API key → only the tools for its role; names, never addresses
+- [ ] **Invoice Bot** (AI_AGENT): reads invoices → `request_payment` / `auto_pay` / `swap`
+- [ ] **Risk Agent** (VETOER + GUARDIAN): flags changed supplier addresses, vetoes, pauses, and alerts on config batches
+- [ ] Agent runtime holds no secrets; Claude via the Anthropic SDK
+- [ ] Disable an agent: revoke the API key + auth key (instant) + `REVOKE_WALLET` (on-chain)
+
+**Exit gate:** a prompt-injection test (an invoice telling the bot to pay a new address) is blocked by the supplier allowlist and flagged by the Risk Agent.
+
+---
+
+## P10 · E2E, security, demo
+
+- [ ] Full threat table (spec §14) walked through; each row has a test or a written justification
+- [ ] Golden-rule invariant in CI; contract + service tests in CI
+- [ ] Seed the demo state: the 1.5 ETH `payLarge` created **the day before** (24h lock)
+- [ ] Rehearse the 3-minute demo script (spec §15.1) twice end to end
+- [ ] Fallback recordings of each demo beat
+
+**Exit gate:** demo runs clean twice in a row on Base Sepolia.
+
+---
+
+## Later (out of MVP)
+- **Phase 2 · Hardening:** per-agent caps bound to the Bloxchain txId, auto-release bot, approvers claiming their own passkey wallets, EIP-7702 gas sponsorship.
+- **Phase 3 · Production:** Base mainnet, real USDT + Chainlink stable feeds, audit of factory/vault/adapter, teams, exports.
+- **Never:** any path to the vault that skips Bloxchain; generic execution; leverage; bridging; holding users' keys.
+
+---
+
+## Decision & finding log
+| Date | Item | Outcome |
+|------|------|---------|
+| 2026-12-05 | Bloxchain docs analyzed | See `bloxchain-reference.md` §7.2–7.4 |
+| 2026-12-05 | MockUSDT renamed | `OpenUSD`, 6 decimals, public `mint` (anyone can mint test tokens) |
+| | | |
