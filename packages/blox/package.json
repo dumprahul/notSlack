@@ -1,0 +1,27 @@
+{
+  "name": "@notslack/blox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "notSlack <-> Bloxchain integration: constants, action sets, guard/role config, meta-tx flows, read-back (spec §12).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "gen:abi": "tsx scripts/gen-abi.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "test:live": "tsx test/live/onboarding.ts"
+  },
+  "dependencies": {
+    "@bloxchain/contracts": "2.0.0",
+    "@bloxchain/sdk": "2.0.2",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "dotenv": "18.0.10",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}
