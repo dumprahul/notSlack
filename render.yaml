@@ -1,0 +1,20 @@
+# Render blueprint for the agent-mock Slack bot.
+#
+# Socket Mode app with a tiny HTTP health endpoint so it runs as a web service.
+# NOTE: Render's FREE tier sleeps after ~15 min idle, which drops the Slack
+# socket. Keep it warm by pinging the service URL (e.g. UptimeRobot) before a
+# demo, or upgrade the plan to avoid sleeping entirely.
+services:
+  - type: web
+    name: agent-mock
+    runtime: docker
+    rootDir: tests/agent-mock
+    dockerfilePath: ./Dockerfile
+    plan: free
+    numInstances: 1          # Socket Mode MUST be single-instance (no duplicate replies)
+    healthCheckPath: /
+    envVars:
+      - key: SLACK_BOT_TOKEN
+        sync: false          # set in the Render dashboard (secret)
+      - key: SLACK_APP_TOKEN
+        sync: false          # set in the Render dashboard (secret)
