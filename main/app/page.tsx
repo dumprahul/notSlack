@@ -6,12 +6,22 @@ import { Features } from "./components/Features";
 import { BuildingBlocks } from "./components/BuildingBlocks";
 import { ProductShowcase } from "./components/ProductShowcase";
 import { Faq } from "./components/Faq";
+import { FooterCta } from "./components/FooterCta";
+import { SiteFooter } from "./components/SiteFooter";
+import { ScrollProgress } from "./components/ScrollProgress";
 
 export default function Home() {
   return (
     <>
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[70] focus:bg-ink focus:px-4 focus:py-2 focus:font-mono focus:text-sm focus:text-paper"
+      >
+        Skip to content
+      </a>
+      <ScrollProgress />
       <SiteNav />
-      <main className="flex flex-col">
+      <main id="main" className="flex flex-col">
         <Hero />
         <TrustedBy />
         <Problem />
@@ -19,10 +29,9 @@ export default function Home() {
         <BuildingBlocks />
         <ProductShowcase />
         <Faq />
-        <section id="footer" />
-        <section id="faq" />
-        <section id="footer" />
+        <FooterCta />
       </main>
+      <SiteFooter />
     </>
   );
 }
