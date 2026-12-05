@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { AppTopbar } from "../../components/app/AppTopbar";
 import { BUSINESS } from "../../lib/treasury-data";
 import { useConfigured, setConfigured } from "../../lib/config-state";
-import { SlidersHorizontal, ArrowRight, LogOut, Bell, Moon, Globe, RotateCcw } from "lucide-react";
+import { SlidersHorizontal, ArrowRight, LogOut, Bell, Globe, RotateCcw } from "lucide-react";
 
 function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return <section className={`rounded-xl border border-hairline bg-white ${className}`}>{children}</section>;
@@ -111,11 +111,6 @@ export default function SettingsPage() {
           <div className="border-b border-hairline px-5 py-4">
             <h2 className="text-[16px] font-semibold text-ink">Preferences</h2>
           </div>
-          <PrefRow icon={<Moon className="h-4 w-4" />} label="Dark mode" hint="Coming soon.">
-            <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-ink-subtle">
-              Soon
-            </span>
-          </PrefRow>
           <PrefRow icon={<Globe className="h-4 w-4" />} label="Display currency" hint="Values shown across the app.">
             <select className="rounded-lg border border-hairline bg-white px-3 py-1.5 text-[13px] text-ink outline-none focus:border-indigo">
               <option>USD</option>
