@@ -105,7 +105,7 @@ Solidity 0.8.26 (cancun), OpenZeppelin v5.1, Uniswap v4-core v4.0.0. Spec §11.
 - [x] `StableOracle`: Chainlink-compatible feed, fixed 1.00 for USDC/USD and OpenUSD/USD (testnet)
 - [x] `OracleRouter`: one USD feed per token, staleness check, `quote(tIn, tOut, amt)` handles decimals. Deployer is the owner and sets the feeds.
 - [x] `BusinessTreasury`: clone + `initialize(gov, InitConfig)`, per-token `TokenPolicy`, `pay` / `payLarge` / `agentPay` / `agentAutoPay` / `swap` / `agentSwap`, setters, `pause` / `unpause`, daily `spent` buckets, `usedRequest`, `invoicePaid`, native ETH `receive`
-- [x] `BusinessFactory`: `predictVault(gov)`, `createBusiness` (msg.sender = gov), CREATE2 clone, `isVault` registry
+- [x] `BusinessFactory`: `predictVault(gov)`, `createBusiness` (msg.sender = gov), CREATE2 clone, `isVault` registry, **fixed supported-asset list** (USDC, OpenUSD, ETH) set at deploy with no setter
 - [x] `UniswapV4Adapter`: `onlyVault` (factory registry), typed params, oracle floor, native ETH, calls PoolManager directly (unlock → swap → settle/take), refunds any unfilled input
 - [x] Events for the Indexer: `Paid`, `Swapped`, `TokenPolicySet`, `RecipientSet`, `AutoPaySet`, `PoolSet`, `Paused`/`Unpaused`, `BusinessCreated`, `SwapExecuted`
 
@@ -117,8 +117,9 @@ Solidity 0.8.26 (cancun), OpenZeppelin v5.1, Uniswap v4-core v4.0.0. Spec §11.
 - `swap` and `agentSwap` require the **output** token to be enabled too, and check that the output really came back to the vault.
 - Agent payments count against their own bucket **and** the shared daily payment budget.
 - The adapter does not use the Universal Router; it calls the v4 PoolManager directly.
+- **Only USDC, OpenUSD and ETH can ever be enabled.** `initialize` and `setTokenPolicy` revert with `UnsupportedAsset` for anything else, even when 0xGov calls through the 24h path. Adding an asset means deploying a new factory.
 
-### Must-pass tests (spec §14.1): 64 tests, all passing
+### Must-pass tests (spec §14.1): 72 tests, all passing
 - [x] **Invariant:** no non-gov caller ever changes vault state (`VaultInvariant.t.sol`, 8,192 random calls)
 - [x] Factory: only gov creates; vault lands at `predictVault`; one vault per gov and per businessId
 - [x] Per token: `pay` at cap passes, cap+1 reverts; `payLarge` at/below cap reverts (USDC, OpenUSD, ETH)
@@ -126,6 +127,7 @@ Solidity 0.8.26 (cancun), OpenZeppelin v5.1, Uniswap v4-core v4.0.0. Spec §11.
 - [x] `agentSwap`: non-agent pool / cap / daily budget / 11th swap → revert; output stays in vault
 - [x] Native ETH pay and swap both directions; failed ETH send reverts
 - [x] Pause blocks every money function
+- [x] Only the 3 supported assets: a 4th token is rejected at vault creation and in `setTokenPolicy` (fuzzed), and can't be paid out
 - [x] Adapter against a **real v4 PoolManager** (local): ETH↔USDC, stable↔stable, oracle floor, stale oracle, onlyVault, hooks rejected
 - [ ] Fork test against the live Base Sepolia PoolManager (needs an RPC URL; do it in P3)
 
@@ -261,6 +263,7 @@ Promote the card/modal work from `tests/agent-mock` (layered cards, swap modal, 
 | Date | Item | Outcome |
 |------|------|---------|
 | 2026-12-05 | Bloxchain docs analyzed | See `bloxchain-reference.md` §7.2–7.4 |
-| 2026-12-05 | P2 contracts done | 64 tests green; deviations from spec §11 listed in P2 |
+| 2026-12-05 | Assets locked to USDC/OpenUSD/ETH | Factory holds a fixed list; vault rejects any other token |
+| 2026-12-05 | P2 contracts done | 72 tests green; deviations from spec §11 listed in P2 |
 | 2026-12-05 | MockUSDT renamed | `OpenUSD`, 6 decimals, public `mint` (anyone can mint test tokens) |
 | | | |
