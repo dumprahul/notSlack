@@ -4,6 +4,7 @@ import { TrustedBy } from "./components/TrustedBy";
 import { Problem } from "./components/Problem";
 import { Features } from "./components/Features";
 import { BuildingBlocks } from "./components/BuildingBlocks";
+import { ProductShowcase } from "./components/ProductShowcase";
 
 export default function Home() {
   return (
@@ -15,7 +16,8 @@ export default function Home() {
         <Problem />
         <Features />
         <BuildingBlocks />
-        <section id="product" />
+        <ProductShowcase />
+        <section id="faq" />
         <section id="faq" />
         <section id="footer" />
       </main>
