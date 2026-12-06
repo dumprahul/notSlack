@@ -290,16 +290,28 @@ try {
     await terminal(req.id, "COMPLETED");
     const got = (await client.readContract({ address: TOKENS.USDC, abi: erc20Abi, functionName: "balanceOf", args: [vault] })) - usdcBefore;
     if (got <= 0n) throw new Error("no USDC came back");
-    return `COMPLETED, vault +${got} USDC units`;
+    // The indexer reads the hook's GuardedSwap event from the receipt: amountOut must equal what the vault received.
+    const row = await db.requestById(sql, req.id);
+    if (row?.details.amountOut !== got.toString()) throw new Error(`indexer amountOut ${row?.details.amountOut} ≠ vault +${got}`);
+    return `COMPLETED through the guard hook, vault +${got} USDC units (= GuardedSwap amountOut)`;
+  });
+  await check("10.5 guard hook view: limits, live pool deviation, agent cooldown", async () => {
+    const g = (await call("overview", "agent")).body.swapGuard;
+    if (g.maxDeviationBps !== 150 || g.maxSwapUsd !== "250000" || g.agentCooldownSec !== 60) throw new Error(`limits ${JSON.stringify(g)}`);
+    const p = g.pools.find((x: any) => x.name === "USDC_OpenUSD");
+    if (!p?.guarded || !p.agentAllowed || !p.tradable) throw new Error(`pool ${JSON.stringify(p)}`);
+    if (!(g.agentReadyIn > 0 && g.agentReadyIn <= 60)) throw new Error(`agentReadyIn ${g.agentReadyIn} right after a swap`);
+    return `±${g.maxDeviationBps} bps · $${g.maxSwapUsd} · ${g.pools.map((x: any) => `${x.name} ${x.deviationBps} bps`).join(", ")} · agent ready in ${g.agentReadyIn}s`;
   });
   await check("10.5 agentSwap above agentSwapCap", async () => refused(await call("swap", "agent", { tokenIn: "OpenUSD", tokenOut: "USDC", amountIn: "3" }), "AboveAgentSwapCap"));
 
-  // 10.6 staff swap including ETH. If a pool drifts from the oracle the pre-flight refuses with BelowOracleFloor
-  // (seen live 2026-12-05 at -374 bps): run contracts/script/Rebalance.s.sol first.
-  await check("10.6 Sarah swaps 0.001 ETH → USDC, Priya approves", async () => {
+  // 10.6 staff swap including ETH. The testnet ETH/USDC pools are faucet-thin (~18 USDC): 0.001 ETH moves the price
+  // ~1%, past the vault's 50 bps slippage, so the check swaps 0.0001 ETH (~10 bps impact). If a pool drifts from the
+  // oracle the swap is still refused with BelowOracleFloor: run contracts/script/Rebalance.s.sol first.
+  await check("10.6 Sarah swaps 0.0001 ETH → USDC, Priya approves", async () => {
     const usdc = () => client.readContract({ address: TOKENS.USDC, abi: erc20Abi, functionName: "balanceOf", args: [vault] });
     const before = await usdc();
-    const req = accepted(await call("swap", SARAH, { tokenIn: "ETH", tokenOut: "USDC", amountIn: "0.001", reason: "top up stablecoin float" }), "swap");
+    const req = accepted(await call("swap", SARAH, { tokenIn: "ETH", tokenOut: "USDC", amountIn: "0.0001", reason: "top up stablecoin float" }), "swap");
     await waitFor(req.id, ["PENDING"]);
     await call("approve", PRIYA, { requestId: req.id });
     await terminal(req.id, "COMPLETED");
