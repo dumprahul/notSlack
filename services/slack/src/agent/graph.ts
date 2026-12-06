@@ -1,5 +1,5 @@
 /**
- * agent/graph.ts — the notSlack assistant as a LangGraph workflow (LangChain + Anthropic Claude).
+ * agent/graph.ts — the notSlack assistant as a LangGraph workflow (LangChain + Google Gemini, or Claude).
  *
  *   START → begin → router ──► agent ⇄ tools ──► finish → END
  *
@@ -16,6 +16,7 @@
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import { Annotation, END, MemorySaver, START, StateGraph } from "@langchain/langgraph";
 import { ChatAnthropic } from "@langchain/anthropic";
+import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { randomUUID } from "node:crypto";
 import type { Actor } from "../notslack.js";
 import type { OverviewData } from "../cards/overview.js";
@@ -71,6 +72,44 @@ const textOf = (content: unknown): string =>
 // ---------------------------------------------------------------------------
 // Models
 // ---------------------------------------------------------------------------
+/** Gemini wants OpenAI-style function declarations; our tool list is written in Anthropic's shape. */
+const asFunctions = (tools: ReturnType<typeof toolsFor>) =>
+  tools.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description ?? "", parameters: t.input_schema } }));
+
+/** Try the first model; if it errors (503 "high demand") or takes longer than `ms`, try the second. */
+function withFallback(primary: Invokable, secondary: Invokable, ms = 30_000): Invokable {
+  const timed = (m: Invokable, msgs: BaseMessage[]) =>
+    Promise.race([m.invoke(msgs), new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`model timed out after ${ms}ms`)), ms).unref())]);
+  return {
+    invoke: async (msgs) => {
+      try {
+        return await timed(primary, msgs);
+      } catch (e: any) {
+        console.warn("model call failed, trying the fallback:", String(e?.message ?? e).slice(0, 160));
+        return timed(secondary, msgs);
+      }
+    },
+  };
+}
+
+export function geminiModels(apiKey: string): Models {
+  const make = (model: string, maxOutputTokens: number) => new ChatGoogleGenerativeAI({ model, apiKey, maxOutputTokens, temperature: 0, maxRetries: 0 });
+  const mainName = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
+  const backupName = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash";
+  const routerName = process.env.GEMINI_ROUTER_MODEL || "gemini-3.5-flash-lite";
+  const main = make(mainName, 2048);
+  const backup = make(backupName, 2048);
+  const router = make(routerName, 16);
+  return {
+    router: withFallback(router as unknown as Invokable, make(mainName, 16) as unknown as Invokable, 15_000),
+    agent: (route) => {
+      const tools = toolsFor(route);
+      const bind = (m: ChatGoogleGenerativeAI) => (tools.length ? m.bindTools(asFunctions(tools) as any) : m) as unknown as Invokable;
+      return withFallback(bind(main), bind(backup));
+    },
+  };
+}
+
 export function anthropicModels(apiKey: string): Models {
   const main = new ChatAnthropic({ model: process.env.ANTHROPIC_MODEL || "claude-opus-5-5", apiKey, maxTokens: 2048 });
   const router = new ChatAnthropic({ model: process.env.ANTHROPIC_ROUTER_MODEL || "claude-haiku-5-5", apiKey, maxTokens: 16 });
@@ -81,6 +120,17 @@ export function anthropicModels(apiKey: string): Models {
       return (tools.length ? main.bindTools(tools as any) : main) as unknown as Invokable;
     },
   };
+}
+
+/** Gemini when GEMINI_API_KEY is set (or LLM_PROVIDER=gemini), otherwise Claude. */
+export const llmConfigured = () => Boolean(process.env.GEMINI_API_KEY || process.env.ANTHROPIC_API_KEY);
+function pickModels(): Models {
+  const g = process.env.GEMINI_API_KEY;
+  const a = process.env.ANTHROPIC_API_KEY;
+  const want = (process.env.LLM_PROVIDER || "").toLowerCase();
+  if (g && want !== "anthropic") return geminiModels(g);
+  if (a) return anthropicModels(a);
+  throw new Error("no LLM key set (GEMINI_API_KEY or ANTHROPIC_API_KEY)");
 }
 
 // ---------------------------------------------------------------------------
@@ -202,9 +252,7 @@ export type GraphResult = { text: string; proposals: Proposal[]; toolsUsed: stri
 
 export async function runGraph(userMessage: string, actor: Actor, context: OverviewData | undefined, threadKey: string): Promise<GraphResult> {
   if (!graph) {
-    const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (!override && !apiKey) throw new Error("ANTHROPIC_API_KEY is not set");
-    graph = buildGraph(override ?? anthropicModels(apiKey!));
+    graph = buildGraph(override ?? pickModels());
   }
   const runId = randomUUID();
   runs.set(runId, { actor, context });

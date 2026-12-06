@@ -52,9 +52,9 @@ npm run typecheck
 begin → router → agent ⇄ tools → finish
 ```
 
-- **router** (small model, `ANTHROPIC_ROUTER_MODEL`, default `claude-haiku-5-5`) picks a specialist: `analyst` (questions, reports), `payments` (pay, swap), `approvals` (approve, reject, veto, release, cancel), `governance` (pause, unpause, suppliers), `chat`, or `all` for mixed requests.
-- **agent** (`ANTHROPIC_MODEL`, default `claude-opus-5-5`) sees only its specialist's tools, so a question can never move money.
+- **router** (small model, `GEMINI_ROUTER_MODEL`, default `gemini-3.5-flash-lite`) picks a specialist: `analyst` (questions, reports), `payments` (pay, swap), `approvals` (approve, reject, veto, release, cancel), `governance` (pause, unpause, suppliers), `chat`, or `all` for mixed requests.
+- **agent** (`GEMINI_MODEL`, default `gemini-3.1-flash-lite`; if it errors or takes over 30 s the call is retried on `GEMINI_FALLBACK_MODEL`, default `gemini-3.5-flash`) sees only its specialist's tools, so a question can never move money.
 - **tools** run reads at once. Every change passes `guard.ts` (supplier exists, amount is real and covered, request id is pending, addresses are valid; short ids are expanded) and becomes a Confirm card. Only the asker's click executes it, through the backend.
 - **memory**: each DM or Slack thread keeps its last 12 turns in process, so follow-ups like "same for Beta" work. A restart starts fresh.
 
-Needs `ANTHROPIC_API_KEY` in `services/slack/.env` (never in `.env.example`). `npm test -w @notslack/slack` runs the graph with scripted models, no API calls.
+Needs `GEMINI_API_KEY` in `services/slack/.env` (never in `.env.example`; get one at aistudio.google.com/apikey). Claude still works instead: leave `GEMINI_API_KEY` out, set `ANTHROPIC_API_KEY` (or `LLM_PROVIDER=anthropic`). Answers take a few seconds to half a minute depending on Gemini load. `npm test -w @notslack/slack` runs the graph with scripted models, no API calls.

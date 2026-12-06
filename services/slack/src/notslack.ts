@@ -23,6 +23,7 @@ async function signedPost<T>(path: string, payload: object): Promise<T> {
     method: "POST",
     headers: { "content-type": "application/json", "x-notslack-auth": `${ts}.${mac}` },
     body,
+    signal: AbortSignal.timeout(20_000), // never let a dead tunnel hang a Slack command
   });
   const text = await res.text();
   let json: any;
