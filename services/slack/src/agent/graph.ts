@@ -17,6 +17,7 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage }
 import { Annotation, END, MemorySaver, START, StateGraph } from "@langchain/langgraph";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { ChatOpenAI } from "@langchain/openai";
 import { randomUUID } from "node:crypto";
 import type { Actor } from "../notslack.js";
 import type { OverviewData } from "../cards/overview.js";
@@ -110,6 +111,19 @@ export function geminiModels(apiKey: string): Models {
   };
 }
 
+export function openaiModels(apiKey: string): Models {
+  const make = (model: string, maxTokens: number) => new ChatOpenAI({ model, apiKey, maxTokens, maxRetries: 1, timeout: 30_000 });
+  const main = make(process.env.OPENAI_MODEL || "gpt-4.1-mini", 2048);
+  const router = make(process.env.OPENAI_ROUTER_MODEL || "gpt-4.1-nano", 16);
+  return {
+    router: router as unknown as Invokable,
+    agent: (route) => {
+      const tools = toolsFor(route);
+      return (tools.length ? main.bindTools(asFunctions(tools) as any) : main) as unknown as Invokable;
+    },
+  };
+}
+
 export function anthropicModels(apiKey: string): Models {
   const main = new ChatAnthropic({ model: process.env.ANTHROPIC_MODEL || "claude-opus-5-5", apiKey, maxTokens: 2048 });
   const router = new ChatAnthropic({ model: process.env.ANTHROPIC_ROUTER_MODEL || "claude-haiku-5-5", apiKey, maxTokens: 16 });
@@ -122,15 +136,20 @@ export function anthropicModels(apiKey: string): Models {
   };
 }
 
-/** Gemini when GEMINI_API_KEY is set (or LLM_PROVIDER=gemini), otherwise Claude. */
-export const llmConfigured = () => Boolean(process.env.GEMINI_API_KEY || process.env.ANTHROPIC_API_KEY);
+/** LLM_PROVIDER=openai|gemini|anthropic picks one; otherwise the first key found, in that order of preference: Gemini, OpenAI, Claude. */
+export const llmConfigured = () => Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY);
 function pickModels(): Models {
   const g = process.env.GEMINI_API_KEY;
+  const o = process.env.OPENAI_API_KEY;
   const a = process.env.ANTHROPIC_API_KEY;
   const want = (process.env.LLM_PROVIDER || "").toLowerCase();
-  if (g && want !== "anthropic") return geminiModels(g);
+  if (want === "openai" && o) return openaiModels(o);
+  if (want === "anthropic" && a) return anthropicModels(a);
+  if (want === "gemini" && g) return geminiModels(g);
+  if (g) return geminiModels(g);
+  if (o) return openaiModels(o);
   if (a) return anthropicModels(a);
-  throw new Error("no LLM key set (GEMINI_API_KEY or ANTHROPIC_API_KEY)");
+  throw new Error("no LLM key set (GEMINI_API_KEY, OPENAI_API_KEY or ANTHROPIC_API_KEY)");
 }
 
 // ---------------------------------------------------------------------------
