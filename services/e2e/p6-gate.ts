@@ -17,7 +17,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CHAIN, NOTSLACK, OpenUSDAbi, TOKENS, defaultPolicy, formatReport, localSigner, onboardBusiness, type OnboardState, type Org, type Wallet } from "@notslack/blox";
 import * as db from "@notslack/db";
 import { AUTH_HEADER, fromWire, signBody, sleep, toWire } from "@notslack/shared";
-import { LocalEnvBackend, PrivyBackend, RoutingBackend, createSigner, createSignerServer } from "@notslack/signer";
+import { LocalEnvBackend, PrivyBackend, RoutingBackend, createSigner, createSignerServer, privyConfigFromEnv } from "@notslack/signer";
 import { createRelayer, relayQueue, relayWorker } from "@notslack/relayer";
 import { createIndexer, type StatusUpdate } from "@notslack/indexer";
 import { createOrchestrator, createOrchestratorServer } from "@notslack/orchestrator";
@@ -50,6 +50,26 @@ const addr = (k: string) => privateKeyToAccount(need(k)).address;
 const funder = wallet(need("FUNDER_PK")), broadcaster = wallet(need("BROADCASTER_PK")), owner = wallet(need("LIVE_OWNER_PK"));
 const supplier = addr("LIVE_SUPPLIER_PK");
 
+// P6_PRIVY=REQUESTER,APPROVER,AGENT puts those principals on Privy server wallets (signed in Privy's enclave through
+// the Signer's `privy:` backend); the rest keep local test keys. Privy creds: env or main/.env (APP_PRIVY_*).
+const PRIVY_ENV = config({ path: new URL("../../main/.env", import.meta.url).pathname, processEnv: {}, quiet: true }).parsed ?? {};
+const privy = new PrivyBackend(privyConfigFromEnv({ ...PRIVY_ENV, ...process.env }));
+const ON_PRIVY = new Set((process.env.P6_PRIVY ?? "").split(",").map((x) => x.trim()).filter(Boolean));
+const ROLES = ["REQUESTER", "APPROVER", "VETOER", "GUARDIAN", "AGENT", "RISK"] as const;
+type Role = (typeof ROLES)[number];
+const who = {} as Record<Role, { ref: string; address: Address }>;
+for (const r of ROLES) {
+  if (!ON_PRIVY.has(r)) {
+    who[r] = { ref: `local:${r}`, address: addr(`LIVE_${r}_PK`) };
+    continue;
+  }
+  const saved = (state.privy as Record<string, { ref: string; address: Address }> | undefined)?.[r];
+  const w = saved ?? (await privy.createWallet(`notslack ${SLUG} ${r.toLowerCase()}`));
+  who[r] = { ref: w.ref, address: w.address };
+  save({ privy: { ...((state.privy as object) ?? {}), [r]: who[r] } });
+  console.log(`${r} on Privy wallet ${w.ref} ${w.address}`);
+}
+
 async function fund(to: Address, eth: string) {
   if ((await client.getBalance({ address: to })) >= parseEther(eth) / 2n) return;
   await client.waitForTransactionReceipt({ hash: await funder.sendTransaction({ to, value: parseEther(eth) }) });
@@ -60,17 +80,18 @@ async function fund(to: Address, eth: string) {
 const org: Org = {
   owner: owner.account.address,
   broadcasters: [broadcaster.account.address],
-  recovery: addr("LIVE_GUARDIAN_PK"),
-  requesters: [addr("LIVE_REQUESTER_PK")],
-  fastApprovers: [addr("LIVE_APPROVER_PK")],
-  agents: [addr("LIVE_AGENT_PK")],
-  vetoers: [addr("LIVE_REQUESTER_PK"), addr("LIVE_VETOER_PK"), addr("LIVE_APPROVER_PK"), addr("LIVE_RISK_PK")],
-  guardians: [addr("LIVE_GUARDIAN_PK"), addr("LIVE_RISK_PK")],
+  recovery: who.GUARDIAN.address,
+  requesters: [who.REQUESTER.address],
+  fastApprovers: [who.APPROVER.address],
+  agents: [who.AGENT.address],
+  vetoers: [who.REQUESTER.address, who.VETOER.address, who.APPROVER.address, who.RISK.address],
+  guardians: [who.GUARDIAN.address, who.RISK.address],
 };
 // testnet-sized limits (×0.01): OpenUSD fastCap 5, daily 50, agentCap 2, autoCap 1, agentSwapCap 2; ETH swapCap 0.004
 const OPENUSD_MONTHLY_AUTO = 2_000_000n;
 await fund(broadcaster.account.address, "0.02");
 await fund(owner.account.address, "0.002");
+await fund(who.REQUESTER.address, "0.001"); // staff requests are on-chain txs from the requester's own wallet
 const onboarded = await onboardBusiness({
   client,
   ownerWallet: owner,
@@ -113,13 +134,13 @@ const people = [
   { slack: "U_MEERA", name: "Meera", ref: "GUARDIAN", roles: ["GUARDIAN"] },
 ];
 for (const p of people)
-  await db.upsertMember(sql, { businessId: business.id, slackUserId: p.slack, displayName: p.name, signerRef: `local:${p.ref}`, address: addr(`LIVE_${p.ref}_PK`), roles: p.roles });
+  await db.upsertMember(sql, { businessId: business.id, slackUserId: p.slack, displayName: p.name, signerRef: who[p.ref as Role].ref, address: who[p.ref as Role].address, roles: p.roles });
 const apiKey = `nsk_${randomBytes(24).toString("hex")}`; // fresh each run; only its hash is stored
-await db.upsertAgent(sql, { businessId: business.id, name: "Invoice Bot", signerRef: "local:AGENT", address: addr("LIVE_AGENT_PK"), roles: ["AI_AGENT"], apiKeyHash: db.hashApiKey(apiKey) });
+await db.upsertAgent(sql, { businessId: business.id, name: "Invoice Bot", signerRef: who.AGENT.ref, address: who.AGENT.address, roles: ["AI_AGENT"], apiKeyHash: db.hashApiKey(apiKey) });
 await db.upsertSupplier(sql, { businessId: business.id, name: "CloudHost", address: supplier, autoPay: true });
 await db.upsertSupplier(sql, { businessId: business.id, name: "Acme Design", address: "0x000000000000000000000000000000000000ac3e", autoPay: false });
 const riskKey = `nsk_${randomBytes(24).toString("hex")}`;
-await db.upsertAgent(sql, { businessId: business.id, name: "Risk Agent", signerRef: "local:RISK", address: addr("LIVE_RISK_PK"), roles: ["VETOER", "GUARDIAN"], apiKeyHash: db.hashApiKey(riskKey) });
+await db.upsertAgent(sql, { businessId: business.id, name: "Risk Agent", signerRef: who.RISK.ref, address: who.RISK.address, roles: ["VETOER", "GUARDIAN"], apiKeyHash: db.hashApiKey(riskKey) });
 
 // ---------------------------------------------------------------- services
 const listen = async (s: import("node:http").Server) => {
@@ -129,7 +150,7 @@ const listen = async (s: import("node:http").Server) => {
 };
 const signerSecret = randomBytes(32).toString("hex"), orchSecret = randomBytes(32).toString("hex");
 const keys = Object.fromEntries(["REQUESTER", "APPROVER", "VETOER", "GUARDIAN", "AGENT", "RISK"].map((r) => [`SIGNER_KEY_${r}`, need(`LIVE_${r}_PK`)]));
-const signer = createSigner({ sql, client, backend: new RoutingBackend({ local: new LocalEnvBackend(keys), privy: new PrivyBackend() }), rpcUrl: ENV.RPC_URL });
+const signer = createSigner({ sql, client, backend: new RoutingBackend({ local: new LocalEnvBackend(keys), privy }), rpcUrl: ENV.RPC_URL });
 const signerServer = createSignerServer(signer, signerSecret);
 const signerUrl = await listen(signerServer);
 const redis = { url: process.env.REDIS_URL ?? "redis://127.0.0.1:6379" };
