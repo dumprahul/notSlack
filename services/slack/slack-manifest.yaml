@@ -1,0 +1,50 @@
+# Create the Slack app in one click: api.slack.com/apps → Create New App → From an app manifest → paste this.
+# Then: Install to Workspace (copy the Bot token), Basic Information → App-Level Tokens → generate one with
+# the connections:write scope (that is SLACK_APP_TOKEN), and copy the Signing Secret.
+display_information:
+  name: notSlack
+  description: Your treasury in Slack - approvals, payments, swaps and a live feed, secured by on-chain rules.
+  background_color: "#4A154B"
+features:
+  app_home:
+    home_tab_enabled: true
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: nS Treasury
+    always_online: true
+  slash_commands:
+    - command: /notslack
+      description: Treasury commands (try help)
+      usage_hint: "help | overview | pay | swap | connect <code>"
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - channels:join
+      - channels:manage
+      - channels:read
+      - chat:write
+      - chat:write.customize
+      - commands
+      - files:write
+      - groups:read
+      - groups:write
+      - im:history
+      - im:read
+      - im:write
+      - users:read
+      - users:read.email
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_home_opened
+      - app_mention
+      - message.im
+      - team_join
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

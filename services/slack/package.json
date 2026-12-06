@@ -4,21 +4,26 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "tsx src/main.ts",
-    "dev": "tsx --watch src/main.ts",
-    "test": "tsx --test test/*.test.ts"
+    "start": "tsx --no-warnings src/main.ts",
+    "dev": "tsx --no-warnings --watch src/main.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.55.1",
     "@slack/bolt": "^4.2.0",
-    "better-sqlite3": "^11.0.0",
+    "@slack/web-api": "^7.8.0",
     "bullmq": "^5.0.0",
-    "dotenv": "^16.4.7",
-    "node-html-to-image": "^6.2.0"
+    "dotenv": "^16.4.7"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.12",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
+  },
+  "optionalDependencies": {
+    "node-html-to-image": "^6.2.0"
+  },
+  "engines": {
+    "node": ">=22.5"
   }
 }

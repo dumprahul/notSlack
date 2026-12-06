@@ -1,0 +1,45 @@
+# notSlack Slack app
+
+A Bolt (Socket Mode) app that puts the treasury in Slack. Architecture: [`architecture/slack-integration.md`](../../architecture/slack-integration.md).
+Backend contract: [`architecture/slack-backend-handoff.md`](../../architecture/slack-backend-handoff.md).
+
+## Run
+
+```bash
+npm install                      # at the repo root (Node >= 22.5; the store uses the built-in node:sqlite)
+cd services/slack
+cp .env.example .env             # fill in the keys listed in the file
+npm start
+```
+
+1. Create the Slack app from [`slack-manifest.yaml`](./slack-manifest.yaml) (scopes, events, `/notslack`, Socket Mode).
+2. Put `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_SIGNING_SECRET` and the backend's `ORCHESTRATOR_URL` / `ORCHESTRATOR_SHARED_SECRET` in `.env`.
+3. In the portal (Setup → Slack → *Connect Slack*) the owner gets a one-time code. In Slack, as the owner: `/notslack connect NS-XXXX-XXXX`.
+   The app binds the workspace, creates the `#ns-*` channels, links people by email and invites each to the channels their roles allow.
+4. `/notslack help`.
+
+## What lives where
+
+| File | Role |
+|---|---|
+| `src/main.ts` | Commands, modals, card buttons, App Home, NL agent, `team_join`, BullMQ worker |
+| `src/notslack.ts` | The only code that talks to the backend: `ns()` (as a Slack user) and `nsSlack()` (setup calls), HMAC-signed |
+| `src/slack/provision.ts` | Connect, create channels, link by email, invite/kick by role |
+| `src/roles.ts` | Role → channel matrix |
+| `src/feed.ts` | Polls the backend and posts requests/transactions/activity/team changes to their channels |
+| `src/cards/*` | Pure Block Kit builders (`approval`, `overview`, `fromRequest`) |
+| `src/agent/*` | Claude tool-use agent; reads run, **writes wait for a Confirm click** |
+| `src/store.ts` | This app's own SQLite (install, channels, card map, feed bookkeeping, pending confirmations) |
+
+## Rules
+
+- Identity is `{teamId, userId}` from the Slack payload, never message text. The backend enforces roles; this app only decides what to show.
+- No keys here. Owner actions (release, cancel, suppliers, unpause, time lock) are signed by the backend with the owner's wallet.
+- A 422 from the backend is a normal refusal: it is shown to the person who clicked, privately, with its plain-language reason.
+
+## Test
+
+```bash
+npm test      # roles, cards, store, HMAC client
+npm run typecheck
+```
