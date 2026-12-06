@@ -1,5 +1,7 @@
 "use client";
 
+import { GITHUB_URL, X_URL } from "../lib/site";
+
 const COLS = [
   { h: "Product", links: ["Treasury", "Payments", "Swaps", "Approvals", "AI Agents"] },
   { h: "Resources", links: ["Docs", "Changelog", "Security", "Status"] },
@@ -27,8 +29,8 @@ export function SiteFooter() {
             rules.
           </p>
           <div className="mt-5 flex gap-3 font-mono text-[12px] text-ink-muted">
-            <a href="#" className="hover:text-indigo">GitHub ↗</a>
-            <a href="#" className="hover:text-indigo">Discord ↗</a>
+            <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" className="hover:text-indigo">GitHub ↗</a>
+            <a href={X_URL} target="_blank" rel="noopener noreferrer" className="hover:text-indigo">X ↗</a>
           </div>
         </div>
         {COLS.map((col) => (

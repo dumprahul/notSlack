@@ -1,16 +1,20 @@
 "use client";
 
+import { CONFIGURE_HREF, CONTACT_HREF } from "../lib/site";
+
 function NotchedButton({
   children,
   variant = "solid",
+  href = "#",
 }: {
   children: React.ReactNode;
   variant?: "solid" | "outline";
+  href?: string;
 }) {
   const clip = "polygon(0 0, 100% 0, 100% 72%, 86% 100%, 0 100%)";
   return (
     <a
-      href="#"
+      href={href}
       className={
         variant === "solid"
           ? "inline-flex items-center justify-center bg-ink px-7 py-3 font-mono text-sm uppercase tracking-wide text-paper transition-transform duration-150 hover:-translate-y-0.5"
@@ -35,8 +39,8 @@ export function FooterCta() {
         from Slack, onchain, by default.
       </p>
       <div className="mt-9 flex items-center justify-center gap-3">
-        <NotchedButton variant="solid">Get started</NotchedButton>
-        <NotchedButton variant="outline">Talk to us</NotchedButton>
+        <NotchedButton variant="solid" href={CONFIGURE_HREF}>Get started</NotchedButton>
+        <NotchedButton variant="outline" href={CONTACT_HREF}>Talk to us</NotchedButton>
       </div>
     </section>
   );

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { CONFIGURE_HREF, GITHUB_URL, X_URL } from "../lib/site";
 
 const LINKS = [
   { label: "Product", href: "#product" },
@@ -26,13 +27,17 @@ function Wordmark() {
   );
 }
 
-function Counter({ label, value }: { label: string; value: string }) {
+function ExternalLink({ label, href }: { label: string; href: string }) {
   return (
-    <span className="hidden items-center gap-1.5 font-mono text-[13px] text-ink lg:inline-flex">
-      <span className="text-ink-subtle">{label}</span>
-      <span className="font-bold">{value}</span>
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="hidden items-center gap-1.5 font-mono text-[13px] text-ink transition-colors hover:text-indigo lg:inline-flex"
+    >
+      <span>{label}</span>
       <span className="text-indigo">↗</span>
-    </span>
+    </a>
   );
 }
 
@@ -79,9 +84,9 @@ export function SiteNav() {
           </div>
 
           <div className="hidden items-center gap-5 lg:flex">
-            <Counter label="GitHub" value="61.9K" />
+            <ExternalLink label="GitHub" href={GITHUB_URL} />
             <span className="h-3 w-px bg-hairline-strong" aria-hidden />
-            <Counter label="Discord" value="7.5K" />
+            <ExternalLink label="X" href={X_URL} />
           </div>
 
           <div className="flex items-center gap-2">
@@ -93,7 +98,7 @@ export function SiteNav() {
               Log in
             </a>
             <a
-              href="#"
+              href={CONFIGURE_HREF}
               className="bg-ink px-3.5 py-1.5 font-mono text-[12px] uppercase tracking-wide text-paper transition-opacity hover:opacity-85"
               style={{ clipPath: "polygon(0 0, 100% 0, 100% 68%, 82% 100%, 0 100%)" }}
             >

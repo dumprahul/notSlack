@@ -3,6 +3,7 @@
 import { HeroWaveform } from "./dither/HeroWaveform";
 import { DashboardMock } from "./DashboardMock";
 import { TextScrambleDecoder } from "@/components/ui/text-scramble-decoder";
+import { CONFIGURE_HREF, CONTACT_HREF } from "../lib/site";
 
 function NotchedButton({
   children,
@@ -53,8 +54,8 @@ export function Hero() {
         </p>
 
         <div className="mt-9 flex items-center justify-center gap-3">
-          <NotchedButton variant="solid">Get started</NotchedButton>
-          <NotchedButton variant="outline">Talk to us</NotchedButton>
+          <NotchedButton variant="solid" href={CONFIGURE_HREF}>Get started</NotchedButton>
+          <NotchedButton variant="outline" href={CONTACT_HREF}>Talk to us</NotchedButton>
         </div>
       </div>
 
