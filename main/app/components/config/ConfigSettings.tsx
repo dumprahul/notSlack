@@ -127,6 +127,7 @@ export function ConfigSettings({ config, setConfig }: Props) {
         for (const t of TOKENS) {
           const a = snapshot.tokens[t], b = config.tokens[t];
           if (JSON.stringify(a) === JSON.stringify(b)) continue;
+          // eslint-disable-next-line @typescript-eslint/no-unused-vars
           const { token: _t, ...policy } = b;
           await act("ownerChange", { change: { op: "setTokenPolicy", token: t, policy, reason: diffSection("tokens", snapshot, config).filter((d) => d.startsWith(t)).join("; ") } });
         }

@@ -14,7 +14,7 @@ import { useOnboarding, type OnboardStatus } from "../../lib/onboarding";
 import { toPortalConfig } from "../../lib/wizard";
 import { KeyReveal } from "../app/TeamDialogs";
 import { Loader2, Plus, Trash2, XCircle } from "lucide-react";
-import { SectionCard, FieldRow, TextField, Toggle, SoftWarning, BoolPill, ReadValue } from "./primitives";
+import { SectionCard, FieldRow, TextField, Toggle, SoftWarning, ReadValue } from "./primitives";
 import type { SectionProps } from "./sections-core";
 import {
   MessageSquare,
