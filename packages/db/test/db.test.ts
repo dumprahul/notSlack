@@ -6,7 +6,7 @@ import * as db from "../src/index.ts";
 const sql = db.connect(process.env.DATABASE_URL_TEST ?? "postgres://localhost/notslack_test");
 before(async () => {
   await sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-  assert.deepEqual(await db.migrate(sql), ["001_init.sql", "002_suppliers_and_swaps.sql"]);
+  assert.deepEqual(await db.migrate(sql), ["001_init.sql", "002_suppliers_and_swaps.sql", "003_portal.sql"]);
   assert.deepEqual(await db.migrate(sql), [], "migrations are idempotent");
 });
 after(() => sql.end());
@@ -60,4 +60,29 @@ test("business, identity, request lifecycle, audit", async () => {
   await db.setCursor(sql, A(3), 100n);
   await db.setCursor(sql, A(3), 90n);
   assert.equal(await db.getCursor(sql, A(3)), 100n, "cursor never moves backwards");
+});
+
+test("portal: Privy owner + email member, onboarding progress, team and request lists", async () => {
+  const owner = "0x00000000000000000000000000000000000000f1";
+  const b = (await db.createPortalBusiness(sql, { slug: "portal-co", name: "Portal Co", ownerWallet: owner, ownerPrivyUserId: "did:privy:owner", factory: owner }))!;
+  assert.equal(b.name, "Portal Co");
+  assert.equal(b.gov_account, null);
+  assert.equal(await db.createPortalBusiness(sql, { slug: "portal-co", name: "Stolen", ownerWallet: owner, ownerPrivyUserId: "did:privy:else", factory: owner }), undefined, "someone else's slug");
+
+  await db.setOnboarding(sql, b.id, { status: "running", step: 3 }, "step 3 · mint");
+  await db.setOnboarding(sql, b.id, { step: 4 }, "step 4 · guard");
+  const ob = (await db.businessById(sql, b.id))!.onboarding;
+  assert.equal(ob.status, "running");
+  assert.equal(ob.step, 4);
+  assert.deepEqual(ob.log!.map((l) => l.line), ["step 3 · mint", "step 4 · guard"]);
+
+  const m = await db.upsertPortalMember(sql, { businessId: b.id, email: "Priya@Example.com", displayName: "Priya", signerRef: "privy:abcdefghij12", address: "0x00000000000000000000000000000000000000a2", roles: ["FAST_APPROVER"] });
+  assert.equal(m.email, "priya@example.com");
+  const asPriya = await db.businessesForPrivyUser(sql, "did:privy:priya", "priya@example.com");
+  assert.deepEqual(asPriya.map((x) => [x.business.slug, x.role, x.principal?.name]), [["portal-co", "member", "Priya"]]);
+  await db.linkMemberPrivy(sql, m.id, "did:privy:priya");
+  assert.equal((await db.principalByPrivy(sql, b.id, "did:privy:priya"))!.name, "Priya", "found by Privy id after the first login");
+  assert.deepEqual((await db.businessesForPrivyUser(sql, "did:privy:owner")).map((x) => x.role), ["owner"]);
+  assert.deepEqual((await db.listTeam(sql, b.id)).map((t) => [t.kind, t.name, t.email]), [["member", "Priya", "priya@example.com"]]);
+  assert.equal((await db.listRequests(sql, b.id)).length, 0);
 });

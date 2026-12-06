@@ -48,6 +48,25 @@ export interface Business {
   factory: string;
   slack_team_id: string | null;
   approvals_channel: string | null;
+  name: string | null;
+  owner_privy_user_id: string | null;
+  onboarding: Onboarding;
+}
+/** Portal onboarding progress (business.onboarding). */
+export interface Onboarding {
+  status?: "running" | "done" | "failed";
+  /** Wizard step 1-9 the run is on. */
+  step?: number;
+  log?: { at: string; line: string }[];
+  error?: string;
+  /** blox OnboardState: resumable from where it stopped. */
+  state?: Record<string, unknown>;
+  /** What the owner configured in the wizard (portal shape). */
+  setup?: Record<string, unknown>;
+  /** blox ReadBackReport: every check the portal renders as ✅/❌. */
+  readBack?: { ok: boolean; checks: { group: string; name: string; ok: boolean; detail?: string }[]; failed: { group: string; name: string; ok: boolean; detail?: string }[] };
+  startedAt?: string;
+  finishedAt?: string;
 }
 export interface Principal {
   kind: "member" | "agent";
@@ -148,7 +167,7 @@ export async function upsertAgent(sql: Sql, a: { businessId: string; name: strin
 export const hashApiKey = (key: string) => createHash("sha256").update(key).digest("hex");
 
 const PRINCIPALS = (sql: Sql) => sql`
-  SELECT 'member' AS kind, id, business_id, COALESCE(display_name, slack_user_id) AS name, signer_ref, address, roles, status FROM member
+  SELECT 'member' AS kind, id, business_id, COALESCE(display_name, slack_user_id, email) AS name, signer_ref, address, roles, status FROM member
   UNION ALL
   SELECT 'agent' AS kind, id, business_id, name, signer_ref, address, roles, status FROM agent`;
 
@@ -314,4 +333,89 @@ export async function businessById(sql: Sql, id: string) {
 export async function requestByKey(sql: Sql, businessId: string, requestKey: string) {
   const [row] = await sql<RequestRow[]>`SELECT * FROM request WHERE business_id = ${businessId} AND request_key = ${requestKey}`;
   return row;
+}
+
+// ---------------------------------------------------------------- portal (Privy logins)
+/** A business the portal creates before onboarding: no 0xGov / vault yet. */
+export async function createPortalBusiness(sql: Sql, b: { slug: string; name: string; ownerWallet: string; ownerPrivyUserId: string; factory: string }) {
+  const [row] = await sql<Business[]>`
+    INSERT INTO business (slug, name, owner_wallet, owner_privy_user_id, factory)
+    VALUES (${b.slug}, ${b.name}, ${lc(b.ownerWallet)}, ${b.ownerPrivyUserId}, ${lc(b.factory)})
+    ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name
+      WHERE business.owner_privy_user_id = EXCLUDED.owner_privy_user_id AND business.gov_account IS NULL
+    RETURNING *`;
+  return row; // undefined: the slug belongs to someone else (or is already live)
+}
+export async function setBusinessChain(sql: Sql, id: string, gov: string, vault: string) {
+  await sql`UPDATE business SET gov_account = ${lc(gov)}, vault = ${lc(vault)} WHERE id = ${id}`;
+}
+/** Merge into business.onboarding; `line` appends to its log. */
+export async function setOnboarding(sql: Sql, id: string, patch: Onboarding, line?: string) {
+  const add = line ? [{ at: new Date().toISOString(), line }] : [];
+  await sql`UPDATE business SET onboarding = onboarding || ${sql.json(JSON.parse(json(patch)))}
+      || jsonb_build_object('log', COALESCE(onboarding->'log', '[]'::jsonb) || ${sql.json(add)}::jsonb)
+    WHERE id = ${id}`;
+}
+
+export interface PortalMembership {
+  business: Business;
+  role: "owner" | "member";
+  principal?: Principal;
+}
+/** Every business a Privy user can open: as owner (by Privy id) or as a member (by email or Privy id). */
+export async function businessesForPrivyUser(sql: Sql, privyUserId: string, email?: string): Promise<PortalMembership[]> {
+  const owned = await sql<Business[]>`SELECT * FROM business WHERE owner_privy_user_id = ${privyUserId} ORDER BY created_at`;
+  const mine = await sql<(Principal & { b_id: string })[]>`
+    SELECT 'member' AS kind, m.id, m.business_id, COALESCE(m.display_name, m.slack_user_id, m.email) AS name, m.signer_ref, m.address, m.roles, m.status, m.business_id AS b_id
+    FROM member m
+    WHERE m.status = 'active' AND (m.privy_user_id = ${privyUserId} OR (${email ?? null}::text IS NOT NULL AND m.email = ${email ? lc(email) : null}))`;
+  const out: PortalMembership[] = owned.map((business) => ({ business, role: "owner" as const }));
+  for (const p of mine) {
+    if (out.some((o) => o.business.id === p.b_id)) continue;
+    const business = await businessById(sql, p.b_id);
+    if (business) out.push({ business, role: "member", principal: p });
+  }
+  return out;
+}
+/** Remember which Privy user a member row belongs to (first login by email). */
+export async function linkMemberPrivy(sql: Sql, memberId: string, privyUserId: string) {
+  await sql`UPDATE member SET privy_user_id = ${privyUserId} WHERE id = ${memberId} AND privy_user_id IS NULL`;
+}
+export async function principalByPrivy(sql: Sql, businessId: string, privyUserId: string, email?: string) {
+  const [row] = await sql<Principal[]>`
+    SELECT 'member' AS kind, id, business_id, COALESCE(display_name, slack_user_id, email) AS name, signer_ref, address, roles, status
+    FROM member WHERE business_id = ${businessId}
+      AND (privy_user_id = ${privyUserId} OR (${email ?? null}::text IS NOT NULL AND email = ${email ? lc(email) : null}))
+    ORDER BY (privy_user_id = ${privyUserId}) DESC NULLS LAST LIMIT 1`;
+  return row;
+}
+export async function upsertPortalMember(sql: Sql, m: { businessId: string; email: string; displayName: string; signerRef: string; address: string; roles: string[] }) {
+  const [row] = await sql`
+    INSERT INTO member (business_id, email, display_name, signer_ref, address, roles)
+    VALUES (${m.businessId}, ${lc(m.email)}, ${m.displayName}, ${m.signerRef}, ${lc(m.address)}, ${m.roles})
+    ON CONFLICT (business_id, email) WHERE email IS NOT NULL DO UPDATE SET
+      display_name = EXCLUDED.display_name, signer_ref = EXCLUDED.signer_ref, address = EXCLUDED.address, roles = EXCLUDED.roles, status = 'active'
+    RETURNING *`;
+  return row;
+}
+export interface TeamRow {
+  kind: "member" | "agent";
+  id: string;
+  name: string;
+  email: string | null;
+  address: string;
+  signer_ref: string;
+  roles: string[];
+  status: "active" | "revoked";
+  created_at: Date;
+}
+export async function listTeam(sql: Sql, businessId: string) {
+  return sql<TeamRow[]>`
+    SELECT 'member' AS kind, id, COALESCE(display_name, slack_user_id, email) AS name, email, address, signer_ref, roles, status, created_at FROM member WHERE business_id = ${businessId}
+    UNION ALL
+    SELECT 'agent' AS kind, id, name, NULL AS email, address, signer_ref, roles, status, created_at FROM agent WHERE business_id = ${businessId}
+    ORDER BY created_at`;
+}
+export async function listRequests(sql: Sql, businessId: string, limit = 100) {
+  return sql<RequestRow[]>`SELECT * FROM request WHERE business_id = ${businessId} ORDER BY created_at DESC LIMIT ${limit}`;
 }
