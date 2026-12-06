@@ -29,6 +29,8 @@ export interface RelayerDeps {
   funder?: Wallet;
   signerUrl: string;
   signerSecret: string;
+  /** A business's own broadcaster (chosen in setup), or undefined for the shared one. */
+  broadcasterFor?: (businessId: string) => Promise<Wallet | undefined>;
   drip?: { min: bigint; amount: bigint };
 }
 
@@ -45,14 +47,37 @@ export function createRelayer(deps: RelayerDeps) {
   const funder = deps.funder ?? deps.broadcaster;
   const sign = (intent: RelayJob["intent"]) => postSigned<SignResult>(`${deps.signerUrl}/sign`, deps.signerSecret, intent);
 
+  /** Gas sends go on the business's Transactions tab: the Indexer's chain scan only sees 0xGov / vault txs. */
+  async function gasTx(businessId: string, hash: Hex, r: { blockNumber: bigint; status: string; gasUsed: bigint; effectiveGasPrice: bigint }, to: string, value: bigint, label: string) {
+    await db.recordChainTx(deps.sql, {
+      businessId, hash, block: r.blockNumber, from: funder.account.address, to, value, tag: "gas.fund", label,
+      status: r.status === "success" ? "success" : "reverted", gasUsed: r.gasUsed, feeWei: r.gasUsed * r.effectiveGasPrice, source: "relayer",
+    });
+  }
+
   async function topUp(businessId: string, signerRef: string) {
     const p = await db.principalBySignerRef(deps.sql, businessId, signerRef);
     if (!p) throw new Error(`no principal for ${signerRef}`);
     const bal = await deps.client.getBalance({ address: p.address as Address });
     if (bal >= drip.min) return;
     const hash = await funder.sendTransaction({ to: p.address as Address, value: drip.amount, chain: CHAIN });
-    await deps.client.waitForTransactionReceipt({ hash });
+    const r = await deps.client.waitForTransactionReceipt({ hash });
+    await gasTx(businessId, hash, r, p.address, drip.amount, `Gas: ${formatEther(drip.amount)} ETH to ${p.name ?? p.address}`);
     await db.audit(deps.sql, { businessId, actor: "relayer", action: "relayer.drip", source: "relayer", payload: { to: p.address, eth: formatEther(drip.amount), hash } });
+  }
+
+  /** This business's broadcaster; a dedicated one is topped up from the funder when it runs low. */
+  async function broadcasterOf(businessId: string): Promise<Wallet> {
+    const own = await deps.broadcasterFor?.(businessId);
+    if (!own) return deps.broadcaster;
+    const bal = await deps.client.getBalance({ address: own.account.address });
+    if (bal < parseEther("0.002") && funder.account.address.toLowerCase() !== own.account.address.toLowerCase()) {
+      const hash = await funder.sendTransaction({ to: own.account.address, value: parseEther("0.005"), chain: CHAIN });
+      const r = await deps.client.waitForTransactionReceipt({ hash });
+      await gasTx(businessId, hash, r, own.account.address, parseEther("0.005"), "Gas: 0.005 ETH top-up for the business's broadcaster");
+      await db.audit(deps.sql, { businessId, actor: "relayer", action: "relayer.broadcaster_topup", source: "relayer", payload: { to: own.account.address, hash } });
+    }
+    return own;
   }
 
   async function process(job: RelayJob): Promise<{ hash: Hex; txId?: bigint }> {
@@ -81,14 +106,15 @@ export function createRelayer(deps: RelayerDeps) {
       if (r.kind !== "meta") throw new Error("signer returned a tx for a meta intent");
       await db.recordApproval(deps.sql, { requestId: req.id, signer: r.signer, action: ACTION[job.intent.kind], sigHash: r.sigHash });
       const blox = new Blox(deps.client, gov);
+      const bc = await broadcasterOf(req.business_id);
       const hash =
         job.intent.kind === "presigned"
-          ? await blox.sendTimeLockUpdate(deps.broadcaster, r.metaTx)
+          ? await blox.sendTimeLockUpdate(bc, r.metaTx)
           : job.intent.kind === "approve"
-          ? await blox.sendApprove(deps.broadcaster, r.metaTx)
+          ? await blox.sendApprove(bc, r.metaTx)
           : job.intent.kind === "cancel"
-            ? await blox.sendCancel(deps.broadcaster, r.metaTx)
-            : await blox.sendOneSig(deps.broadcaster, r.metaTx);
+            ? await blox.sendCancel(bc, r.metaTx)
+            : await blox.sendOneSig(bc, r.metaTx);
       await db.setApprovalTx(deps.sql, req.id, r.sigHash, hash);
       await db.setRequestStatus(deps.sql, req.id, "APPROVING");
       // Wait for inclusion so the next op for this signer sees the consumed nonce. FAILED is the Indexer's to record.

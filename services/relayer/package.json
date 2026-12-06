@@ -14,6 +14,7 @@
     "@notslack/blox": "0.1.0",
     "@notslack/db": "0.1.0",
     "@notslack/shared": "0.1.0",
+    "@notslack/signer": "0.1.0",
     "bullmq": "5.81.6",
     "viem": "2.58.10"
   },
