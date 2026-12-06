@@ -58,3 +58,23 @@ test("marks COMPLETED by txId and FAILED (decoded) via the relayer's broadcast h
   assert.deepEqual(await createIndexer({ sql, client: fakeClient, startBlock: () => first - 1n }).tick(), []);
   assert.equal((await db.executionsOf(sql, r8.id)).length, 1);
 });
+
+test("an account far behind does not starve a new one (bounded chunks per tick)", async () => {
+  const head = 1_000_000n;
+  const calls: string[] = [];
+  const client = {
+    getBlockNumber: async () => head + 2n,
+    getLogs: async ({ address }: { address: Hex }) => (calls.push(address.toLowerCase()), []),
+  } as any;
+  const old = "0x00000000000000000000000000000000000000a1" as Hex;
+  const fresh = "0x00000000000000000000000000000000000000b2" as Hex;
+  await db.upsertBusiness(sql, { slug: "old", ownerWallet: old, factory: old, gov: old, vault: old });
+  await db.setCursor(sql, old, head - 100_000n); // 500 chunks behind
+  await db.upsertBusiness(sql, { slug: "fresh", ownerWallet: fresh, factory: fresh, gov: fresh, vault: fresh });
+
+  const ix = createIndexer({ sql, client, maxChunksPerTick: 20, startBlock: (_g, h) => h - 5n });
+  await ix.tick();
+  assert.equal(calls.filter((a) => a === old).length, 20, "old account capped at 20 chunks");
+  assert.equal(await db.getCursor(sql, old), head - 100_000n + 20n * 200n);
+  assert.equal(await db.getCursor(sql, fresh), head, "new account reached head in the same tick");
+});

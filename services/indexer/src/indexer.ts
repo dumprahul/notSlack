@@ -31,6 +31,12 @@ export interface IndexerDeps {
   confirmations?: bigint;
   /** Where a new account starts if it has no cursor. */
   startBlock?: (gov: Address, head: bigint) => bigint;
+  /**
+   * Max getLogs chunks per account per tick (default 20 ≈ 4,000 blocks). An account far behind catches up over
+   * several ticks instead of starving every account after it in the list (a new business would otherwise wait
+   * until every old cursor reached head).
+   */
+  maxChunksPerTick?: number;
 }
 
 const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
@@ -38,6 +44,7 @@ const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 export function createIndexer(deps: IndexerDeps) {
   const chunk = deps.chunk ?? 200n;
   const confirmations = deps.confirmations ?? 2n;
+  const maxChunks = deps.maxChunksPerTick ?? 20;
 
   async function indexRange(business: db.Business, from: bigint, to: bigint): Promise<StatusUpdate[]> {
     const gov = business.gov_account as Address;
@@ -71,14 +78,14 @@ export function createIndexer(deps: IndexerDeps) {
     return updates;
   }
 
-  /** One pass over every business. Returns the status changes it made. */
+  /** One pass over every business (at most `maxChunksPerTick` chunks each). Returns the status changes it made. */
   async function tick(): Promise<StatusUpdate[]> {
     const head = (await deps.client.getBlockNumber()) - confirmations;
     const out: StatusUpdate[] = [];
     for (const b of await db.businessesWithGov(deps.sql)) {
       const gov = b.gov_account as Address;
       let from = ((await db.getCursor(deps.sql, gov)) ?? (deps.startBlock?.(gov, head) ?? head) - 1n) + 1n;
-      while (from <= head) {
+      for (let n = 0; from <= head && n < maxChunks; n++) {
         const to = from + chunk - 1n < head ? from + chunk - 1n : head;
         const updates = await indexRange(b, from, to);
         await db.setCursor(deps.sql, gov, to);
