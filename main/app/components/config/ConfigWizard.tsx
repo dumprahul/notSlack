@@ -22,6 +22,8 @@ type Props = {
   config: BusinessConfig;
   setConfig: Dispatch<SetStateAction<BusinessConfig>>;
   onDone: () => void;
+  /** Resume an onboarding run that already started (opens on Review & sign). */
+  businessId?: string;
 };
 
 const STEPS = [
@@ -36,8 +38,9 @@ const STEPS = [
   "Verify & fund",
 ];
 
-export function ConfigWizard({ config, setConfig, onDone }: Props) {
-  const [step, setStep] = useState(0);
+export function ConfigWizard({ config, setConfig, onDone, businessId: resume }: Props) {
+  const [businessId, setBusinessId] = useState<string | undefined>(resume);
+  const [step, setStep] = useState(resume ? 7 : 0);
   const last = STEPS.length - 1;
   const p = { config, setConfig, mode: "wizard" as const };
 
@@ -55,7 +58,7 @@ export function ConfigWizard({ config, setConfig, onDone }: Props) {
             return (
               <li key={label}>
                 <button
-                  onClick={() => setStep(i)}
+                  onClick={() => setStep(businessId && i < 7 ? step : i)}
                   className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors ${
                     current ? "bg-ink text-paper" : "text-ink-muted hover:bg-black/[0.04]"
                   }`}
@@ -83,15 +86,15 @@ export function ConfigWizard({ config, setConfig, onDone }: Props) {
           {step === 4 && <SlackSection {...p} />}
           {step === 5 && <TeamSection {...p} />}
           {step === 6 && <AgentsSection {...p} />}
-          {step === 7 && <ReviewSection onCreate={() => setStep(last)} />}
-          {step === 8 && <VerifySection />}
+          {step === 7 && <ReviewSection config={config} businessId={businessId} setBusinessId={setBusinessId} onDone={() => setStep(last)} />}
+          {step === 8 && <VerifySection businessId={businessId} />}
 
           {/* nav buttons (hidden on Review — it owns its own CTA) */}
           {step !== 7 && (
             <div className="flex items-center justify-between pt-2">
               <button
                 onClick={() => setStep((s) => Math.max(0, s - 1))}
-                disabled={step === 0}
+                disabled={step === 0 || (!!businessId && step <= 7)}
                 className="flex items-center gap-1.5 rounded-lg border border-hairline px-4 py-2 text-[13px] text-ink-muted hover:border-hairline-strong disabled:opacity-40"
               >
                 <ArrowLeft className="h-3.5 w-3.5" /> Back

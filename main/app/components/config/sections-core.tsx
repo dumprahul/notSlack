@@ -11,8 +11,8 @@ import {
   TOKEN_META,
   POLICIES,
   POOLS,
-  BALANCES,
 } from "../../lib/treasury-data";
+import { usePortal } from "../../lib/portal";
 import {
   SectionCard,
   FieldRow,
@@ -24,7 +24,7 @@ import {
   BoolPill,
   ReadValue,
 } from "./primitives";
-import { AlertTriangle, Sparkles, Beaker } from "lucide-react";
+import { AlertTriangle, Sparkles, Beaker, Plus, Trash2 } from "lucide-react";
 
 type Setter = Dispatch<SetStateAction<BusinessConfig>>;
 
@@ -63,6 +63,12 @@ const SECONDS = { "24 hours": 86_400, "48 hours": 172_800, "7 days": 604_800, "3
 const labelForSeconds = (s: number) => Object.entries(SECONDS).find(([, v]) => v === s)?.[0] ?? `${Math.round(s / 86_400)} days`;
 
 /* ------------------------------ §3 Business ------------------------------- */
+
+/** Guardians come from the team: people with GUARDIAN plus the Risk watchdog agent(s). */
+export const guardiansOf = (c: BusinessConfig) => [
+  ...c.roles.filter((m) => m.roles.includes("GUARDIAN")).map((m) => m.name),
+  ...c.agents.filter((a) => a.type === "watchdog").map((a) => a.name),
+];
 
 export function BasicsSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
   const set = <K extends keyof BusinessConfig>(k: K, v: BusinessConfig[K]) =>
@@ -104,18 +110,31 @@ export function BasicsSection({ config, setConfig, mode, readOnly, card }: Secti
 
       <FieldRow
         label="Recovery person"
-        hint="Takes over if the owner loses their passkey, after the veto window. Must not be the owner."
-        badge={mode === "settings" ? "veto" : undefined}
+        hint="Takes over if the owner loses access, after the veto window. A team member's email; blank = the first guardian."
+        badge={mode === "settings" ? "locked" : undefined}
       >
-        {ro ? <ReadValue>{config.recovery}</ReadValue> : <TextField value={config.recovery} onChange={(v) => set("recovery", v)} />}
+        {ro || mode === "settings" ? (
+          <ReadValue>{config.recovery || "First guardian"}</ReadValue>
+        ) : (
+          <select
+            value={config.recovery}
+            onChange={(e) => set("recovery", e.target.value)}
+            className="w-56 rounded-lg border border-hairline bg-white px-3 py-1.5 text-[13px] text-ink outline-none focus:border-indigo"
+          >
+            <option value="">First guardian</option>
+            {config.roles.filter((m) => m.email).map((m) => (
+              <option key={m.email} value={m.email}>{m.name} · {m.email}</option>
+            ))}
+          </select>
+        )}
       </FieldRow>
 
       <FieldRow
         label="Admin"
-        hint="Proposes rule changes and releases big payments. Defaults to the owner."
-        badge={mode === "settings" ? "instant" : undefined}
+        hint="Proposes rule changes and releases big payments: the owner's Privy wallet."
+        badge={mode === "settings" ? "locked" : undefined}
       >
-        {ro ? <ReadValue>{config.admin}</ReadValue> : <TextField value={config.admin} onChange={(v) => set("admin", v)} />}
+        <ReadValue>{config.admin || "You (owner)"}</ReadValue>
       </FieldRow>
 
       <FieldRow
@@ -144,13 +163,13 @@ export function BasicsSection({ config, setConfig, mode, readOnly, card }: Secti
         badge={mode === "settings" ? "instant" : undefined}
       >
         <span className="flex flex-wrap justify-end gap-1.5">
-          {config.guardians.map((g) => (
+          {guardiansOf(config).map((g) => (
             <span key={g} className="rounded-md bg-[#b91c1c]/10 px-2 py-1 text-[11px] font-medium text-[#b91c1c]">
               {g}
             </span>
           ))}
           <span className="rounded-md border border-dashed border-hairline-strong px-2 py-1 text-[11px] text-ink-subtle">
-            {config.guardians.length} / 3
+            {guardiansOf(config).length} / 3
           </span>
         </span>
       </FieldRow>
@@ -216,7 +235,8 @@ export function TokensSection({ config, setConfig, mode, readOnly, card, pending
   };
 
   const dp = (t: Token) => Math.min(TOKEN_META[t].decimals, 6);
-  const spentToday = (t: Token) => BALANCES.find((b) => b.token === t)?.spentToday ?? 0;
+  const { balances } = usePortal();
+  const spentToday = (t: Token) => balances.find((b) => b.token === t)?.spentToday ?? 0;
 
   return (
     <SectionCard
@@ -365,18 +385,32 @@ export function SuppliersSection({ config, setConfig, mode, readOnly, card, pend
 
       <div className="divide-y divide-hairline/70">
         {config.suppliers.map((s, i) => (
-          <div key={s.name} className="px-5 py-3.5">
+          <div key={i} className="px-5 py-3.5">
             <div className="flex items-center justify-between gap-3">
               <span className="flex min-w-0 flex-col leading-tight">
-                <span className="text-[13.5px] font-medium text-ink">{s.name}</span>
-                <span className="font-mono text-[11px] text-ink-subtle" title="Verify with supplier before sending">{s.address}</span>
+                {mode === "wizard" && !ro ? (
+                  <span className="flex flex-col gap-1.5 sm:flex-row">
+                    <TextField value={s.name} placeholder="Name" width="w-36" onChange={(v) => setSupplier(i, { name: v })} />
+                    <TextField value={s.address} placeholder="0x… address" mono width="w-80" onChange={(v) => setSupplier(i, { address: v.trim() })} />
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-[13.5px] font-medium text-ink">{s.name}</span>
+                    <span className="font-mono text-[11px] text-ink-subtle" title="Verify with supplier before sending">{s.address}</span>
+                  </>
+                )}
               </span>
               <span className="flex shrink-0 items-center gap-2">
                 <span className="font-mono text-[10px] uppercase text-ink-subtle">Auto-pay</span>
                 {ro ? (
                   <BoolPill on={s.autoPay} />
                 ) : (
-                  <Toggle on={s.autoPay} onChange={(v) => setSupplier(i, { autoPay: v })} label={`Auto-pay ${s.name}`} />
+                  <Toggle on={s.autoPay} onChange={(v) => setSupplier(i, { autoPay: v, token: s.token ?? "USDC" })} label={`Auto-pay ${s.name}`} />
+                )}
+                {mode === "wizard" && !ro && (
+                  <button aria-label={`Remove ${s.name}`} onClick={() => setConfig((c) => ({ ...c, suppliers: c.suppliers.filter((_, j) => j !== i) }))} className="grid h-7 w-7 place-items-center rounded-md text-ink-subtle hover:bg-black/5 hover:text-[#b91c1c]">
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 )}
               </span>
             </div>
@@ -396,6 +430,11 @@ export function SuppliersSection({ config, setConfig, mode, readOnly, card, pend
                     width="w-36"
                   />
                 )}
+                {mode === "wizard" && !ro && (
+                  <select value={s.token ?? "USDC"} onChange={(e) => setSupplier(i, { token: e.target.value as Token })} className="rounded-lg border border-hairline bg-white px-2 py-1 text-[12px]">
+                    {TOKENS.map((t) => <option key={t}>{t}</option>)}
+                  </select>
+                )}
                 <span className="font-mono text-[11px] text-ink-subtle">· 30-day period · 0 = not eligible</span>
               </div>
             )}
@@ -403,6 +442,17 @@ export function SuppliersSection({ config, setConfig, mode, readOnly, card, pend
         ))}
       </div>
 
+      {mode === "wizard" && !ro && (
+        <button
+          onClick={() => setConfig((c) => ({ ...c, suppliers: [...c.suppliers, { name: "", address: "", autoPay: false }] }))}
+          className="flex w-full items-center gap-1.5 border-t border-hairline px-5 py-3 text-[13px] text-indigo hover:bg-black/[0.02]"
+        >
+          <Plus className="h-3.5 w-3.5" /> Add supplier
+        </button>
+      )}
+      {mode === "wizard" && config.suppliers.length === 0 && (
+        <p className="px-5 pb-3 text-[12px] text-ink-muted">Add at least the suppliers you pay first. More can be added later (with the veto window).</p>
+      )}
       <p className="flex items-start gap-1.5 border-t border-hairline px-5 py-3 text-[12px] leading-snug text-ink-muted">
         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#b45309]" />
         New suppliers and address changes wait the veto window — an address change on an existing supplier is the classic fraud pattern.
