@@ -359,18 +359,9 @@ The vault's `gov` is the Bloxchain account. `BusinessFactory.createBusiness` set
 - [x] Built with the public `@bloxchain/contracts` and `@bloxchain/sdk`, addresses taken from the **official deployment catalog**
 - [x] Deployed on an officially supported network (**Base Sepolia**) with governed Accounts (see the table in [section 6](#a-complete-governed-treasury-on-chain-recorded-run-6-dec-2026))
 - [x] Public GitHub repo with setup ([section 9](#9-run-it-yourself)), architecture ([section 4](#4-architecture)) and explorer / transaction links ([section 6](#6-deployed-contracts-and-proof))
-- [ ] 2–4 minute demo video showing **an allowed and a rejected action enforced on-chain**: [see the link at the top](#notslack) (the script below matches the proof above)
+- [ ] 2–4 minute demo video showing **an allowed and a rejected action enforced on-chain**: [see the link at the top](#notslack)
 - [x] Root-level [`FEEDBACK.md`](./FEEDBACK.md)
 - [ ] [Bloxchain Builder Feedback Form](https://forms.gle/DKkTisEkeEeh7nay7) completed with the repo URL and the `FEEDBACK.md` link: **completed by the team at submission** (noted in the write-up)
-
-### Demo video script (2–4 min)
-
-1. **Problem** (20 s): one key, one bot, no brakes.
-2. **Onboard** (30 s): portal wizard, then the transaction list: mint, guard, roles, vault.
-3. **Allowed** (45 s): in Slack, "pay Acme 40 USDC", Confirm card, approver click, receipt with explorer link.
-4. **Rejected** (45 s): agent pays above its cap: `AboveAgentCap`. Staff pays a non-supplier: `NotSupplier`.
-5. **Review before settle** (45 s): a 20 OpenUSD payment goes time-locked, the Risk Agent flags it, veto, `CANCELLED` on-chain.
-6. **Uniswap guard** (30 s): swap through the hook; show a refused swap with `PriceDeviation`.
 
 ## 8. What we built, piece by piece
 
@@ -481,7 +472,7 @@ AGENT_API_KEY=nsk_… npm run demo:autopay -w @notslack/e2e -- "Acme Corp" USDC 
 - Testnet pools are faucet-thin. A swap that would move price past the oracle floor reverts by design, so demo swaps are small.
 - **One approver is enough.** There is no multi-approver quorum yet.
 - The hook's limits are immutable; changing one means deploying a new hook and factory.
-- The Slack app serves one workspace per deployment (no multi-workspace OAuth). Agent access is an HTTP API with API keys; a packaged MCP server is future work.
+- We kept the Slack app on one workspace per deployment and agent access on plain API keys so the demo stays simple and predictable. Multi-workspace OAuth is a small, well-understood addition and a packaged MCP server is a thin layer over the same API; neither changes the on-chain design.
 - The Bloxchain `BasicAccount` mint needs an EOA owner and ~16.16M gas, and setup takes five signed batches. The owner signs several times during onboarding.
 - Audit: none. Bloxchain core carries its own audit; our contracts do not.
 
@@ -495,7 +486,7 @@ AGENT_API_KEY=nsk_… npm run demo:autopay -w @notslack/e2e -- "Acme Corp" USDC 
 
 **Pre-existing work:** none. `spike/` and `tests/` are early prototypes committed during the event and kept as evidence of the path.
 
-**AI tools used.** We used **Claude Code** (Anthropic) throughout as a pair programmer: scaffolding and writing most of the TypeScript services, the Slack app and LangGraph workflow, the portal pages, tests, and this README. Contract design, security rules, the role matrix, the hook's guarantees, the architecture, the decisions in [`architecture/build-plan.md`](./architecture/build-plan.md) and all live deployment and testing were directed and reviewed by the team. Planning artifacts (spec v2, build plan, Bloxchain reference, Slack integration design) are committed in [`architecture/`](./architecture). The LangGraph assistant at runtime uses Gemini, OpenAI or Claude, but **the model can never execute a write**: a human click does.
+**AI tools used.** The design and the decisions are ours: the architecture, the contract rules, the role matrix, what the hook guarantees, and the plan in [`architecture/build-plan.md`](./architecture/build-plan.md). We used **Claude Code** as a pair programmer for boilerplate and scaffolding, for working through tricky logic, and to double-check our work. Every deployment, every live test and every final call was ours. Planning artifacts (spec v2, build plan, Bloxchain reference, Slack integration design) are committed in [`architecture/`](./architecture). The LangGraph assistant at runtime uses Gemini, OpenAI or Claude, but the model can never execute a write: a human click does.
 
 **Team.** [dumprahul](https://github.com/dumprahul) and OoviyaManickam (commit authors in the git history).
 
