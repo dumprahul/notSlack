@@ -209,3 +209,21 @@ test("time lock: Bloxchain bounds (1-90 days), wording, and the TIMELOCK_UPDATE 
   assert.equal(TIME_LOCK_UPDATE_HANDLER, "0x987f9928");
   assert.throws(() => timeLockUpdateCall(gov, 3_600n), RangeError);
 });
+
+test("guard: decodeGuardedSwaps keeps the hook's events for one vault; isGuardedPool by hook address", async () => {
+  const { decodeGuardedSwaps, isGuardedPool, TreasuryGuardHookAbi } = await import("../src/index.ts");
+  const { encodeAbiParameters, encodeEventTopics } = await import("viem");
+  const vault = "0x0643eebD761c27Dff71D9b91c749ff9543200A38" as Address;
+  const ev = (address: Address, v: Address, out: bigint) => ({
+    address,
+    topics: encodeEventTopics({ abi: TreasuryGuardHookAbi, eventName: "GuardedSwap", args: { vault: v, poolId: poolId(POOLS.USDC_OpenUSD) } }),
+    data: encodeAbiParameters([{ type: "bool" }, { type: "uint256" }, { type: "uint256" }, { type: "int24" }], [true, 1_000_000n, out, 3]),
+  });
+  const logs = [ev(NOTSLACK.TreasuryGuardHook, vault, 998_945n), ev(NOTSLACK.TreasuryGuardHook, NOTSLACK.OpenUSD, 5n), ev(NOTSLACK.OpenUSD, vault, 7n)] as any;
+  assert.deepEqual(decodeGuardedSwaps(logs, { vault }), [
+    { vault: getAddress(vault), poolId: poolId(POOLS.USDC_OpenUSD), byAgent: true, amountIn: 1_000_000n, amountOut: 998_945n, tickAfter: 3 },
+  ]);
+  assert.equal(decodeGuardedSwaps(logs).length, 2, "events from other contracts are ignored");
+  assert.equal(isGuardedPool(POOLS.ETH_USDC), true);
+  assert.equal(isGuardedPool(PLAIN_POOLS.ETH_USDC), false);
+});

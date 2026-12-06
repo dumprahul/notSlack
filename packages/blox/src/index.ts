@@ -9,6 +9,7 @@ export * from "./outcome.ts";
 export * from "./flows.ts";
 export * from "./account.ts";
 export * from "./readback.ts";
+export * from "./guard.ts";
 export { BusinessTreasuryAbi } from "./abi/BusinessTreasury.ts";
 export { BusinessFactoryAbi } from "./abi/BusinessFactory.ts";
 export { UniswapV4AdapterAbi } from "./abi/UniswapV4Adapter.ts";
