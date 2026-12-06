@@ -1,5 +1,7 @@
 # notSlack ⇄ Slack: integration architecture
 
+> **Status: built.** The Slack app is `services/slack/` (see its README); the backend pieces (connect codes, linking by email, Slack reads, owner actions, feed) are in `services/orchestrator` and `packages/db` (migration 007). This document is the design it follows.
+
 For whoever builds the Slack Bolt app. The portal stays the setup surface; Slack becomes the day-to-day surface.
 Everything the portal can show or do has a home in the workspace. This doc says where, and which backend call
 backs it.
@@ -130,79 +132,66 @@ Roles come from `member.roles` (on-chain-backed). Channel membership is *conveni
 
 The Bolt app invites each linked member to the channels their role entitles them to, and removes them on revoke.
 
-## 4. Slash commands / shortcuts → backend calls
+## 4. Commands and buttons → backend calls
 
-All commands also exist as buttons/modals. `i` = input; actor is always `{kind:"slack", teamId, userId}`.
+All commands also exist as buttons/modals. Every call is HMAC-signed; the actor is the Slack `{teamId, userId}`.
 
-| Slack action | Backend | Notes |
+| Slack action | Backend | Who (decided by the backend from roles) |
 |---|---|---|
-| `/notslack pay <supplier> <amount> <token> [reason]` | `POST /v1/requestPayment {to,token,amount,reason}` | Supplier **by name**. Staff small → direct; large/agent → approval card. |
-| `/notslack swap <in> <out> <amount>` | `POST /v1/swap` | |
-| Approve / Reject button | `/v1/approve`, `/v1/reject {requestId}` | Card actions carry the request UUID. |
-| Veto button | `/v1/veto {requestId, reason}` | Needs VETOER role. |
-| `/notslack pause` | `/v1/pause {reason}` | GUARDIAN. Big red button on Home too. |
-| `/notslack overview` / Home tab | `/v1/overview` | Balances, limits, pending. |
-| Owner: supplier/limit/swap/unpause change | `/v1/ownerRequest {fn,args,reason}` | Creates a time-locked request; card appears in ns-approvals. |
-| Owner: Release / Cancel | `/v1/releaseTx`, `/v1/ownerCancelTx {requestId}` | After the veto window. |
-| Owner: change time-lock | `/v1/timeLockChange {seconds,reason}` then `/v1/timeLockSubmit` | Shortening posts to ns-alerts. |
+| `/notslack connect <code>` | `POST /slack/bind` then `/slack/people`, `/slack/link` | the owner (the code is the proof) |
+| `/notslack overview`, Home tab | `/v1/overview` | any member |
+| `/notslack pay <supplier> <amount> <token>` or modal | `/v1/requestPayment` | requester / staff |
+| `/notslack swap` or modal | `/v1/swap` | staff |
+| Approve / Reject buttons | `/v1/approve`, `/v1/reject` | approver (never the requester) |
+| Veto button (time-locked requests) | `/v1/veto` | vetoer |
+| `/notslack pause`, Home ⛔ | `/v1/pause` | guardian |
+| `/notslack unpause`, `supplier add|remove`, `timelock <h>`, Release / Cancel buttons | `/v1/ownerAction {op, …}` | **owner only**; the backend signs with the owner's wallet through the portal session signer |
+| `/notslack requests|transactions|activity|team|limits` | `/v1/requests|transactions|activity|team|policies` | any member |
+| `/notslack sync` | `/slack/people` + `/slack/link` | any |
+| @mention / DM in plain English | the same calls, via Claude tools | writes need a **Confirm** click by the asker |
 
-Owner-only actions that need the owner's Privy wallet signature (create business, team changes) stay **in the
-portal**; Slack deep-links to them (`https://<portal>/configure`). Owner-sent requests above go through the
-Orchestrator's owner path, which is what the `owner`/`privy` actors already do.
+Every response that creates a request also carries `view`: the request in words (`amount: "50 USDC"`, supplier by name), which the cards render.
 
-## 5. Connect flow (after the portal onboarding)
+## 5. Connect flow (implemented)
 
-Precondition: the owner finished the wizard. Business, vault, members (by email) and agents already exist.
+Precondition: the owner finished the portal wizard (business live).
 
-1. **Install.** Portal Setup page → "Add to Slack" → Slack OAuth (`bot` scopes: `channels:manage`, `groups:write`,
-   `chat:write`, `chat:write.customize`, `users:read`, `users:read.email`, `im:write`, `commands`).
-2. **Bind workspace → business.** The OAuth `state` carries a short-lived signed `businessId` (portal issues it).
-   On callback the Bolt app calls **`slack.bind {businessId, teamId, botToken(ref)}`** → sets
-   `business.slack_team_id`. (Backend call to add, see §7.)
-3. **Provision channels.** App creates the `#ns-*` channels from §2 (or adopts existing ones the owner picks in a
-   modal), stores `{purpose → channelId}`, and sets `business.approvals_channel`.
-4. **Link people by email.** For every portal member: `users.lookupByEmail(member.email)` → `slack.linkMember
-   {businessId, memberId, slackUserId}` → sets `member.slack_user_id`. Unmatched members get a DM/email invite;
-   they link automatically when they join (`team_join` event, same lookup).
-5. **Invite to channels by role** (§3), post a welcome card in `#ns-team`, publish the Home tab.
-6. **Agents.** Per agent: create a bot persona (display name + icon via `chat:write.customize`; a real Slack bot
-   user per agent is optional). Agents do **not** act through Slack; they act via API key. Slack only *shows*
-   them (feed, status, limits) and lets the owner rotate/revoke.
-7. **Backfill.** Post the last N `activity`/`transactions` rows into their channels so the workspace isn't empty.
+1. **Code.** Portal → Setup → Slack → *Connect Slack* → `slackConnectCode` → a one-time code `NS-XXXX-XXXX` (1 h, single use).
+2. **Bind.** In Slack the owner runs `/notslack connect NS-XXXX-XXXX` → `/slack/bind` sets `business.slack_team_id`. The code is the proof; no OAuth redirect is needed because the app runs in Socket Mode.
+3. **Channels.** The app creates (or adopts by name) the nine `#ns-*` channels (approvals, team, settings, alerts private) and keeps `{purpose → channelId}` in its own SQLite.
+4. **People.** For each member the portal knows by email: `users.lookupByEmail` → `/slack/link` → `member.slack_user_id` (the owner → `business.owner_slack_user_id`). Unmatched people are listed; they link automatically on `team_join`, on their first command, or on the 10-minute sync.
+5. **Access.** Each linked person is invited to the channels their roles allow (§3) and removed from those they lose. Changes are applied when the role hash changes.
+6. **Backfill.** The first feed poll posts open requests and the last few transactions/activity items.
 
-Idempotent: re-running connect never duplicates channels (look up by stored channel id, then by name).
+Re-running is safe: channels are never duplicated, people are only touched when their roles changed.
 
-## 6. Event feed: backend → Slack
+## 6. Event feed: backend → Slack (polling, plus Redis nudges)
 
-Today the indexer publishes request status changes to BullMQ queue **`notslack-slack-updates`**
-(`{requestId, status, txId, …}`, jobId `<requestId>.<status>`). The Bolt app is the consumer:
+The app polls `POST /slack/feed {teamId}` every 20 s (`FEED_INTERVAL_MS`) and posts what is new, remembering what it posted in SQLite:
 
-| Event | Source | Slack effect |
-|---|---|---|
-| request created / approved / executing / paid / failed / cancelled / vetoed | existing queue | edit the card in `#ns-approvals`; post summary to `#ns-treasury` on paid |
-| time-lock pending / ready / released | existing queue (`*.signed`) | countdown + Release button; ping owner when ready |
-| any `chain_tx` row (new or status change) | **to add**: `ledger:*` events | line in `#ns-transactions` |
-| audit event (`describeAudit` text + tone) | **to add** | `#ns-activity`; `refused.*` and `pause` also to `#ns-alerts` |
-| member joined / role changed / revoked | **to add** | `#ns-team`, channel invites/kicks |
-| agent key rotated / agent revoked | **to add** | `#ns-agents` |
+| Feed item | Posted to |
+|---|---|
+| a request (from Slack, the portal or an agent) | a card in `#ns-approvals`, **edited in place** as its status moves; a line in `#ns-treasury` when a payment/swap completes; `#ns-alerts` if it fails |
+| a ledger transaction | `#ns-transactions` (new rows and status changes) |
+| an activity item | `#ns-activity`; refusals, pauses and shortened time locks also `#ns-alerts`; an agent's actions also `#ns-agents`, posted under the agent's name; supplier / settings changes also `#ns-suppliers` / `#ns-settings` |
+| a team change (added, role change, revoked, agent) | `#ns-team` (and `#ns-agents`), then channel access is re-synced |
 
-Delivery rules: at-least-once, so dedupe on jobId; edit-in-place by storing `requestId → {channel, ts}`.
+If `REDIS_URL` is set, the indexer's status events on `notslack-slack-updates` trigger an immediate refresh of that card instead of waiting for the next poll. Redis is optional.
 
-## 7. Backend work that has to exist (our side)
+## 7. What the backend provides (built)
 
-These are the gaps between today's code and this design. I'll build them; she only consumes them.
+| Piece | Where |
+|---|---|
+| `POST /slack/bind {code, teamId}`, `/slack/people`, `/slack/link {teamId, slackUserId, email}`, `/slack/feed` (HMAC, no acting user) | `services/orchestrator/src/server.ts`, `portal.ts` |
+| `POST /v1/requests|team|activity|transactions|policies` for Slack members | same |
+| `POST /v1/ownerAction {op: change|release|cancel|timeLock}` for the Slack user linked as owner; signs through the owner's embedded wallet with the session signer | `portal.slackOwner` |
+| `view` (human request) on responses | `server.ts` |
+| One-time connect codes, owner Slack identity, link by email | `packages/db` migration `007_slack.sql` |
+| Portal: *Connect Slack* code and disconnect | `main/app/components/config/sections-setup.tsx`, `slackConnectCode`, `slackDisconnect` |
 
-| # | Addition | Why |
-|---|---|---|
-| B1 | **Read API for Slack actors**: `requests`, `team`, `activity`, `transactions`, `policies` exposed to `{kind:"slack"}` actors (today only `privy` can call the portal reads). Same role gating. | Home tab, digests, `/notslack list` |
-| B2 | `slack.bind {businessId, teamId}` + `slack.channels {businessId, map}` | store the workspace and channel map (replace the single `approvals_channel` column with a `slack_channel(business_id, purpose, channel_id)` table) |
-| B3 | `slack.linkMember {memberId, slackUserId}` and **email-based resolution** | `principalBySlack` only matches `slack_user_id` today; portal members exist by email. Linking must fill the id; the orchestrator already uses it. |
-| B4 | Event fan-out for ledger, audit, team and agent events onto the queue, with a stable envelope `{type, businessId, at, payload}` | feed channels (§6) |
-| B5 | Signed install-state token endpoint in the portal | OAuth `state` for step 2 |
-| B6 | Invite emails (portal side) | members who aren't in Slack yet |
+Prerequisite for owner actions in Slack: the owner has opened the portal once after this update (it records their wallet id) and approved the session signer, which setup already requires.
 
-Until B1–B3 land, the Bolt app can already do: pay, swap, approve/reject/veto, pause, overview, owner requests,
-and consume the existing request-status queue. Everything else is feed/read functionality that waits on B1/B4.
+Not built: invite **emails** to people who are not in Slack yet (they are linked when they join); multi-workspace OAuth distribution (one workspace per app deployment).
 
 ## 8. Data the app stores (its own, small)
 
@@ -221,13 +210,13 @@ secrets or API keys of agents in Slack.
 - Idempotency: pass `idempotencyKey = slack message ts` on pay/swap so double clicks and retries don't repeat.
 - Time-locked changes always require the portal-defined veto window; Slack cannot shorten it.
 
-## 10. Build order for her
+## 10. How to verify it end to end
 
-1. OAuth install + bind (needs B2/B5) → channels created.
-2. Member linking by email (B3) + role-based invites.
-3. `#ns-approvals` cards with Approve/Reject/Veto driven by the **existing** queue and `/v1/*` actions: the core
-   value; works before the other backend pieces.
-4. Slash commands `pay`, `swap`, `pause`, `overview`.
-5. Owner flows: supplier/limit requests, Release/Cancel.
-6. Feed channels (transactions, activity, alerts, team, agents) once B1/B4 are in.
-7. App Home tab.
+1. Portal: finish setup, open *Setup → Slack*, generate a code.
+2. Slack: `/notslack connect <code>` → nine channels, people invited by role.
+3. `/notslack overview`; `/notslack pay Acme 5 USDC` → a card in `#ns-approvals`; the approver clicks Approve; the card turns ✅ with a Basescan link and `#ns-transactions` / `#ns-treasury` get lines.
+4. As a member without the role, click Approve → a private "needs the … role" refusal; it also shows in `#ns-activity` as refused.
+5. Owner: `/notslack supplier add Acme 0x…` → time-locked card; after the window, Release from the card.
+6. Guardian: `/notslack pause` → `#ns-alerts` pings `@here`; the next payment is refused (`IsPaused`).
+7. An agent request from the API appears as a card in `#ns-approvals` and its actions in `#ns-agents`.
+8. @mention: "pay Acme 5 USDC" → a Confirm button only the asker can click; it expires in 10 minutes.

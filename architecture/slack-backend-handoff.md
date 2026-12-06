@@ -1,5 +1,7 @@
 # Slack app ⇄ notSlack backend: developer handoff
 
+> **Status: built and wired.** `services/slack/` implements this contract and the backend serves it. Use this document as the reference for the wire format and for running both sides. `services/slack/README.md` is the quick run guide.
+
 Read [slack-integration.md](./slack-integration.md) first for *what* to build (channels, mapping, flows).
 This document is *how to talk to the backend*: exact wire format, endpoints, events, and how we test your work.
 
@@ -8,66 +10,54 @@ need our keys, our database or Privy. You only need the four values in §1.
 
 ---
 
-## 0. Quick start (15 minutes)
+## 0. Run it (both sides)
 
-**The backend is run by the dev host (the person who owns the notSlack repo).** It is already running when you
-start: orchestrator + signer + relayer + indexer, Supabase Postgres, Upstash Redis, a Cloudflare tunnel in front
-of the orchestrator, all on Base Sepolia. You do not install or run any of that. Architecture and vocabulary:
-[slack-integration.md §0](./slack-integration.md).
+### Backend (the owner of the notSlack repo)
 
-1. **Pull:** `git pull origin master`, then `npm install` at the repo root. Your code goes in `services/slack/` (§9).
-2. **Receive three values from the dev host** (never in git, never in chat; use a password manager):
+```bash
+# one terminal per command; never run two dev:stack at once (they fight for ports 7400/7401)
+REDIS_URL='rediss://default:<password>@<host>.upstash.io:6379' npm run dev:stack -w @notslack/e2e   # signer, relayer, indexer, orchestrator + migrations (007 is new)
+cloudflared tunnel --url http://127.0.0.1:7400                                                       # prints https://<random>.trycloudflare.com
+```
 
-   ```bash
-   # services/slack/.env
-   ORCHESTRATOR_URL=https://<random>.trycloudflare.com   # changes if the dev host restarts the tunnel
-   ORCHESTRATOR_SHARED_SECRET=<64 hex chars>
-   REDIS_URL=rediss://default:<password>@<host>.upstash.io:6379   # note rediss:// (TLS)
-   ```
+Give the Slack side `ORCHESTRATOR_URL` (the tunnel), `ORCHESTRATOR_SHARED_SECRET` (in `main/.env.local`), `REDIS_URL` (optional). The owner then opens the portal once (it records the owner's wallet id for Slack owner actions).
 
-3. **Add your own Slack values** to the same file (from your Slack app settings): `SLACK_BOT_TOKEN`,
-   `SLACK_APP_TOKEN` (Socket Mode), `SLACK_SIGNING_SECRET`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`. Commit only
-   `.env.example` with the names.
-4. **Smoke test the connection** (`services/slack/scripts/ping.ts`, run `npx tsx scripts/ping.ts`):
+### Slack app
 
-   ```ts
-   import { createHmac } from "node:crypto";
-   const url = process.env.ORCHESTRATOR_URL!, secret = process.env.ORCHESTRATOR_SHARED_SECRET!;
-   console.log("health:", await (await fetch(`${url}/health`)).json());          // expect { ok: true }
-   const body = JSON.stringify({ actor: { kind: "slack", teamId: "T_UNLINKED", userId: "U_UNLINKED" } });
-   const ts = Math.floor(Date.now() / 1000);
-   const mac = createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");
-   const r = await fetch(`${url}/v1/overview`, { method: "POST", headers: { "content-type": "application/json", "x-notslack-auth": `${ts}.${mac}` }, body });
-   console.log(r.status, await r.json());
-   // 422 { error: "NoBusiness", ... }  → signature OK, workspace just isn't linked yet. THIS IS SUCCESS.
-   // 401 unauthorized                  → wrong secret or clock off by more than 60 s
-   ```
+```bash
+git pull origin master && npm install        # repo root, Node >= 22.5
+cd services/slack && cp .env.example .env    # fill in the keys below
+npm start
+```
 
-   Redis check: `new Queue("notslack-slack-updates", { connection: { url: REDIS_URL } }).getJobCounts()` should
-   return without error.
-5. **Send the dev host** your workspace id (`T…`) and each tester's Slack user id (`U…`) + email. They link
-   them to a test business (§6). After that `overview` returns real balances.
-6. **Build in the order of §10 of [slack-integration.md](./slack-integration.md)**; start with approval cards.
+**Keys in `services/slack/.env`**
 
-**"Add to Slack" OAuth** (already scaffolded in `tests/dashboard/app/api/slack/callback/route.ts`): after the code
-exchange, store `team.id` + the bot token in **your own** store (§9 `store.ts`) and tell the dev host the `team.id`
-so the workspace gets bound. Slack tokens never go to the notSlack backend.
+| Key | Required | Where it comes from |
+|---|---|---|
+| `ORCHESTRATOR_URL` | yes | backend owner: the tunnel URL (changes if the tunnel restarts) |
+| `ORCHESTRATOR_SHARED_SECRET` | yes | backend owner (64 hex chars, `main/.env.local`) |
+| `SLACK_BOT_TOKEN` | yes | api.slack.com/apps → OAuth & Permissions → Bot User OAuth Token (`xoxb-…`) |
+| `SLACK_APP_TOKEN` | yes | Basic Information → App-Level Tokens, scope `connections:write` (`xapp-…`) |
+| `SLACK_SIGNING_SECRET` | yes | Basic Information → App Credentials |
+| `REDIS_URL` | no | same Redis as the backend; without it cards refresh on the 20 s poll |
+| `ANTHROPIC_API_KEY` | no | enables the @mention / DM agent |
+| `ANTHROPIC_MODEL`, `FEED_INTERVAL_MS`, `DB_PATH`, `PORT`, `NS_CARD_IMAGES` | no | tuning; see `.env.example` |
+
+`SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` are **not** needed: one workspace connects with a code over Socket Mode.
+Create the Slack app from `services/slack/slack-manifest.yaml` (scopes, events, slash command, Socket Mode).
+
+### Connect and check
+
+1. Portal → Setup → Slack → *Connect Slack* → code `NS-XXXX-XXXX`.
+2. Slack, as the owner: `/notslack connect NS-XXXX-XXXX` → channels created, people linked by email and invited by role.
+3. Smoke test: `/notslack overview`. From a shell, a signed `POST /v1/overview` for an unlinked workspace answers `422 NoBusiness`: that means the signature is accepted.
 
 ---
 
-## 1. What we give you (and nothing else)
+## 1. What the Slack side needs from the backend owner
 
-| Value | What it is | How you get it |
-|---|---|---|
-| `ORCHESTRATOR_URL` | HTTPS URL of the backend API | from us (tunnel or deployed URL) |
-| `ORCHESTRATOR_SHARED_SECRET` | HMAC key (64 hex chars) | from us, via a password manager. Never commit. |
-| `REDIS_URL` | where status events arrive (BullMQ) | from us |
-| `TEST_TEAM_ID` | Slack workspace id linked to a test business | you tell us your workspace's `T…` id; we link it |
-
-Plus a **test business** with members already linked to your Slack user ids (§6).
-Health check: `GET $ORCHESTRATOR_URL/health` → `{"ok":true}`.
-
-Your own env (never in git): `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` (Socket Mode), `SLACK_SIGNING_SECRET`, plus the four above.
+Only `ORCHESTRATOR_URL`, `ORCHESTRATOR_SHARED_SECRET` and optionally `REDIS_URL` (§0). The Slack side never needs our database,
+Privy, or any wallet key. Health check: `GET $ORCHESTRATOR_URL/health` → `{"ok":true}`.
 
 ## 2. Authenticating every call
 
@@ -101,7 +91,7 @@ member by `userId`, and enforces their roles.
 
 ## 3. Endpoints: `POST /v1/<action>`
 
-Only these exist for Slack today. `reason?` is always optional free text (≤ 500 chars). `amount` is a decimal string
+These are the actions Slack uses. `reason?` is always optional free text (≤ 500 chars). `amount` is a decimal string
 (`"500"`, `"1,250.50"`). `token` ∈ `USDC | OpenUSD | ETH`. Suppliers are named, **never** by address.
 
 | Action | Body (besides `actor`) | Who (on-chain role decides) |
@@ -113,10 +103,11 @@ Only these exist for Slack today. `reason?` is always optional free text (≤ 50
 | `reject` | `{ requestId, reason? }` | approver |
 | `veto` | `{ requestId, reason? }` | vetoer, on time-locked requests |
 | `pause` | `{ reason? }` | guardian |
-| `ownerRequest` | `{ fn, args: [...], reason? }`, `fn` ∈ `setTokenPolicy, setRecipient, setAutoPay, setPool, setSwapParams, unpause` | owner |
-| `releaseTx` | `{ requestId }` | owner, after the veto window |
-| `ownerCancelTx` | `{ requestId }` | owner |
+| `ownerAction` | `{ op: "change", change: {op:"setRecipient", address, ok, name?} \| {op:"setTokenPolicy", token, policy} \| {op:"setSwapParams", …} \| {op:"unpause"} }`, or `{ op: "release" \| "cancel", requestId }`, or `{ op: "timeLock", seconds }` | **the Slack user linked as the owner**. The backend signs with the owner's wallet (session signer); Slack never signs |
 | `overview` | `{}` | any member |
+| `requests`, `team`, `activity`, `transactions`, `policies` | `{}` | any member (Slack only; agents get 403) |
+
+`ownerRequest`, `releaseTx` and `ownerCancelTx` are **not** for Slack: they only return an unsigned transaction. Use `ownerAction`.
 
 Always pass `idempotencyKey` on `requestPayment`, `autoPay`, `swap`: use the Slack interaction's `trigger_id` or message
 `ts`, so double clicks and retries return `next: "already requested"` instead of paying twice.
@@ -127,7 +118,9 @@ Actions that create or change a request return:
 
 ```jsonc
 {
-  "request": { "id": "uuid", "fn": "pay|payLarge|agentPay|swap|…", "status": "PENDING|APPROVED|…", "amount": "…", "token": "USDC", "supplier": "0x…", "reason": "…", "release_at": null },
+  "request": { /* the raw database row: base-unit amounts, supplier address. Do NOT render this */ },
+  "view": { "id": "uuid", "fn": "pay|payLarge|agentPay|swap|…", "status": "NEW|REQUESTED|PENDING|APPROVING|COMPLETED|FAILED|CANCELLED|EXPIRED|ERROR",
+            "amount": "50 USDC", "tokenOut": "USDC", "supplier": "Acme", "reason": "…", "releaseAt": "ISO|undefined", "txId": "…", "error": "…" },
   "fn": "pay",
   "next": "plain-language next step; show it in the card"
 }
@@ -202,23 +195,30 @@ Events for *pending / time-lock-ready* states are not on this queue yet (§7). F
    ephemeral reply with `reason`.
 5. Queue event `COMPLETED` → edit the card, add the tx link.
 
-## 6. Identity linking (until we ship the email linker)
+## 6. Identity linking (built)
 
-The backend resolves `teamId → business.slack_team_id` and `userId → member.slack_user_id`. Today those columns
-are filled by us from the portal members (matched by email). **Tell us**: your workspace `T…` id and each tester's
-`U…` id + email, and we link them in the test business. If a user isn't linked you'll get 422 `UnknownMember`,
-so show "ask your admin to link your Slack account".
+`/notslack connect <code>` binds the workspace (`business.slack_team_id`) and links people by **Slack email = the email the person was added with in the portal**
+(`users.lookupByEmail` → `POST /slack/link {teamId, slackUserId, email}`). The owner links through `business.owner_email`. If someone who
+isn't linked yet runs a command, the app links them from their Slack profile email and retries once. An unknown email gets `NotAMember`
+("ask the owner to add the email you use in Slack").
 
-## 7. What does not exist yet (do **not** wait; build around it)
+### The setup calls (HMAC, no acting user): `POST /slack/<action>`
 
-| Missing | Interim |
+| Action | Body | Returns |
+|---|---|---|
+| `bind` | `{ code, teamId, teamName? }` | `{ businessId, slug, name, gov, vault }`; 422 `BadCode` if unknown, used or expired |
+| `people` | `{ teamId }` | `{ …business, people: [{ kind: owner\|member\|agent, id, name, email, roles, slackUserId, status }] }` |
+| `link` | `{ teamId, slackUserId, email }` | `{ linked: { kind, id, roles } \| null }` |
+| `feed` | `{ teamId }` | `{ requests, transactions, activity, team }`, the same shapes as the portal's tables, for the feed channels |
+
+## 7. Not built (build around it)
+
+| Not built | Effect |
 |---|---|
-| Read endpoints for Slack (`requests`, `team`, `activity`, `transactions`, `policies`) | Use `overview` (balances, limits, suppliers, pending). Feed channels (`#ns-transactions`, `#ns-activity`) stay empty until we add them. Write your renderers against the shapes in the portal so they drop in. |
-| Events for ledger/audit/team/agent changes, pending and time-lock-ready | Only the request-status queue in §4 exists. |
-| `slack.bind` / channel map / `linkMember` endpoints | Keep `{purpose → channelId}` in your own store; we link workspace + members by hand (§6). |
-| Agents acting through Slack | By design they don't. Agents use their API key against `/v1/*` with `Authorization: Bearer nsk_…`, not you. |
-
-We'll announce each piece as it lands; contracts above won't change, only grow.
+| Invite **emails** to people who aren't in Slack yet | they are linked when they join Slack with that email (`team_join`), or on their first command |
+| Public "Add to Slack" OAuth for many workspaces | one workspace per deployment, connected by code. Multi-workspace needs a public redirect URL and per-team tokens (the store already keys by `teamId`) |
+| Agents acting through Slack | by design they don't: they use their API key against `/v1/*`. Slack shows them (`#ns-agents`) and the owner manages them in the portal |
+| Revoking a member's on-chain role | revoking removes them from Slack channels and the portal; the on-chain role removal is a separate backend item |
 
 ## 8. Rules that keep it safe
 
@@ -228,45 +228,32 @@ We'll announce each piece as it lands; contracts above won't change, only grow.
 - Don't compute limits or permissions yourself. Show buttons to everyone entitled to *see* the card; the backend decides who may *act*.
 - No keys, no chain RPC, no Privy: if you think you need one, ask us for an endpoint instead.
 
-## 9. Repo layout and how you hand it back
+## 9. Repo layout
 
 ```
 services/slack/
-  package.json          # name "@notslack/slack", scripts: "start": "tsx src/main.ts", "test": "tsx --test test/*.test.ts"
-  src/main.ts           # Bolt app (Socket Mode), registers commands/actions/home tab, starts the BullMQ worker
-  src/notslack.ts       # the ns() client from §2 (the only place that talks to the backend)
-  src/cards/*.ts        # Block Kit builders (pure functions: data in → blocks out)
-  src/store.ts          # requestId→message map, purpose→channelId map, installation (SQLite file or a Postgres table you own)
-  .env.example          # names only, no values
-  README.md             # how to run + which Slack scopes/manifest
-  slack-manifest.yaml   # the app manifest, so anyone can create the app in one click
+  src/main.ts            commands, modals, card buttons, Home tab, NL agent, team_join, BullMQ nudge
+  src/notslack.ts        the only code that talks to the backend (ns() and nsSlack())
+  src/slack/provision.ts connect, channels, link by email, invite/kick by role
+  src/roles.ts           role → channel matrix
+  src/feed.ts            polls /slack/feed and posts to the channels
+  src/cards/*            pure Block Kit builders
+  src/agent/*            Claude tools; reads run, writes wait for a Confirm click
+  src/store.ts           this app's own SQLite (node:sqlite, no native build)
+  slack-manifest.yaml  .env.example  README.md  test/
 ```
 
-Rules: branch `slack-app`, push to GitHub, never commit `.env`. Keep card builders pure so they're testable without Slack.
-`npm install` from the repo root must still work (the root `package.json` already globs `services/*`).
+## 10. How we verify it (acceptance)
 
-## 10. How we verify your push (so you know what "done" means)
+Run the backend and the Slack app as in §0, then in a linked test workspace:
 
-We run, in this order:
-
-```bash
-git pull && git checkout slack-app
-npm install
-npm run dev:stack -w @notslack/e2e        # our backend: signer, relayer, indexer, orchestrator
-cd services/slack && cp .env.example .env # fill in tokens + the 4 values in §1
-npm start
-```
-
-Then in a linked test workspace we check:
-
-1. `/notslack overview` (or the Home tab) shows real balances, caps and suppliers.
-2. A staff `pay` ≤ fast cap executes and the card turns ✅ with a working Basescan link.
-3. A larger payment creates an approval card; the requester clicking Approve gets a `SelfApproval` refusal;
-   another approver's click completes it.
-4. Veto on a time-locked change, `pause` by a guardian, and `IsPaused` refusing the next payment.
-5. A user with no role clicks Approve → ephemeral `MissingRole` reason, nothing changes on-chain.
-6. A double click on Approve does not double-pay (idempotency).
-7. Restarting the Bolt app mid-flight still updates existing cards when the event arrives.
-8. All of it appears in the portal's Requests, Transactions and Activity pages.
-
-If all eight pass, the Slack side is accepted.
+1. `/notslack overview` shows real balances, caps and suppliers.
+2. A small payment executes; the card turns ✅ with a Basescan link; `#ns-transactions` and `#ns-treasury` get lines.
+3. A larger payment waits: the requester clicking Approve gets a private `SelfApproval` refusal; another approver completes it.
+4. A time-locked supplier change: Veto by a vetoer, Release by the owner after the window (both from the card).
+5. `/notslack pause` by a guardian pings `#ns-alerts`; the next payment is refused `IsPaused`.
+6. A user without the role clicks Approve → private `MissingRole`; nothing on-chain changes; the refusal appears in `#ns-activity`.
+7. Double-clicking Approve, or Confirm on an agent proposal, never double-pays.
+8. Restart the Slack app mid-flight: cards still update when the status changes.
+9. Everything also appears in the portal's Requests, Transactions and Activity pages.
+10. An agent request made with its API key shows up as a card in `#ns-approvals` and in `#ns-agents`.
