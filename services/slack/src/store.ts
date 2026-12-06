@@ -197,6 +197,12 @@ export function setKv(teamId: string, key: string, value: string) {
   db.prepare("INSERT INTO kv (team_id, key, value) VALUES (?, ?, ?) ON CONFLICT(team_id, key) DO UPDATE SET value=excluded.value").run(teamId, key, value);
 }
 
+/** Single use read-and-delete of a kv row (so two clicks cannot both win). */
+export function takeKv(teamId: string, key: string): string | null {
+  const row = db.prepare("DELETE FROM kv WHERE team_id = ? AND key = ? RETURNING value").get(teamId, key) as { value: string } | undefined;
+  return row?.value ?? null;
+}
+
 export type PendingAction = { id: string; teamId: string; userId: string; channelId: string; tool: string; input: Record<string, any>; createdAt: number };
 export function savePendingAction(a: PendingAction) {
   db.prepare("INSERT INTO pending_action (id, team_id, user_id, channel_id, tool, input, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")

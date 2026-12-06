@@ -59,3 +59,9 @@ export async function pingApprovers(client: any, teamId: string, channel: string
     console.warn("ping failed:", e?.data?.error ?? e?.message ?? e);
   }
 }
+
+/** Slack user ids of the owner (for "this needs the owner" messages). */
+export async function ownerIds(teamId: string): Promise<string[]> {
+  const people = await peopleOf(teamId);
+  return people.filter((p) => p.status === "active" && p.slackUserId && p.roles.includes("OWNER")).map((p) => p.slackUserId!);
+}

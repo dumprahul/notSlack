@@ -83,3 +83,16 @@ test("ns() / nsSlack() sign with HMAC, send the actor, and map refusals to NsErr
     server.close();
   }
 });
+
+test("proposals: stored for the owner, single use, expire after a day", async () => {
+  process.env.DB_PATH ||= "";
+  const { loadProposal, takeProposal, expired, OWNER_ONLY } = await import("../src/proposals.ts");
+  assert.ok(OWNER_ONLY.has("addSupplier") && OWNER_ONLY.has("removeSupplier") && OWNER_ONLY.has("unpause"));
+  assert.ok(!OWNER_ONLY.has("requestPayment"), "payments are not owner-only");
+  const p = { id: "p1", tool: "addSupplier", input: { name: "X", address: "0x" + "1".repeat(40) }, by: "UREQ", createdAt: Date.now(), channelId: "C1" };
+  store.setKv("T9", "proposal:p1", JSON.stringify(p));
+  assert.equal(loadProposal("T9", "p1")?.by, "UREQ");
+  assert.equal(takeProposal("T9", "p1")?.tool, "addSupplier");
+  assert.equal(takeProposal("T9", "p1"), null, "a second click gets nothing");
+  assert.equal(expired({ ...p, createdAt: Date.now() - 25 * 3600_000 }), true);
+});

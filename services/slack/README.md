@@ -62,3 +62,7 @@ Needs `GEMINI_API_KEY` in `services/slack/.env` (never in `.env.example`; get on
 ## Who gets tagged
 
 When a request reaches PENDING (from Slack, the portal or an agent), the app replies in the card's thread with @mentions (`src/notify.ts`). A normal payment or swap tags the owner and the finance approvers (`FAST_APPROVER`), or guardians if neither is linked. A large payment or owner change is time-locked, so it tags the owner (to release) and the vetoers and guardians (to stop it). The requester is never tagged, and neither are people who are revoked or not yet linked to a Slack user. Each request is announced once. People are tagged by role, so set roles in the portal and make sure each person's portal email matches their Slack email.
+
+## A member asks, the owner approves
+
+Adding or removing a supplier, and unpausing, can only be done by the owner (their wallet signs it). A non-owner who asks for one, with `/notslack supplier add|remove` or in plain words to the assistant, creates a **proposal** (`src/proposals.ts`): a card in `#ns-approvals` with the owner tagged in its thread. The owner clicks **Approve & submit**, and the change goes through the backend as the owner, into the usual time lock and veto window. **Decline** closes it (the owner or the asker can decline). Proposals last 24 hours and are single use. Nothing happens on chain until the owner approves.

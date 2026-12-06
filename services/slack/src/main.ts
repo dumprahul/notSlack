@@ -42,6 +42,8 @@ import { dispatchTool, summarize } from "./agent/dispatch.js";
 import { connectWorkspace, linkByEmail, syncPeople, applyAccess } from "./slack/provision.js";
 import { isAdmin } from "./roles.js";
 import { pollTeam, startFeed } from "./feed.js";
+import { ownerIds } from "./notify.js";
+import { OWNER_ONLY, expired, loadProposal, postProposal, proposalBlocks, takeProposal } from "./proposals.js";
 
 // ---------------------------------------------------------------------------
 // Env
@@ -343,6 +345,11 @@ app.command("/notslack", async ({ command, ack, client, context }) => {
         const address = args[args.length - 1];
         const name = args.slice(0, -1).join(" ");
         if (!name || !/^0x[0-9a-fA-F]{40}$/.test(address ?? "")) return await say("Usage: `/notslack supplier add <name> <0xaddress>`");
+        const me = await callAs<OverviewData>(client, act, "overview");
+        if (me.role !== "owner") {
+          await postProposal(client, act.teamId, act.userId, "addSupplier", { name, address }, channelId);
+          return await say(`Sent to the owner for approval: add supplier *${name}*. They are tagged in #ns-approvals.`);
+        }
         const r = await callAs<any>(client, act, "ownerAction", { op: "change", change: { op: "setRecipient", address, ok: true, name } });
         await postRequestCard(client, act, channelId, r);
         return await say(`Supplier *${name}* requested. ${r.next}`);
@@ -352,6 +359,10 @@ app.command("/notslack", async ({ command, ack, client, context }) => {
         const o = await callAs<OverviewData & { suppliers: { name: string; address: string }[] }>(client, act, "overview");
         const s = o.suppliers.find((x) => x.name.toLowerCase() === name.toLowerCase());
         if (!s) return await say(`No supplier called "${name}". Try \`/notslack supplier list\`.`);
+        if (o.role !== "owner") {
+          await postProposal(client, act.teamId, act.userId, "removeSupplier", { name: s.name }, channelId);
+          return await say(`Sent to the owner for approval: remove supplier *${s.name}*. They are tagged in #ns-approvals.`);
+        }
         const r = await callAs<any>(client, act, "ownerAction", { op: "change", change: { op: "setRecipient", address: s.address, ok: false, name: s.name } });
         await postRequestCard(client, act, channelId, r);
         return await say(`Removal of *${s.name}* requested. ${r.next}`);
@@ -524,6 +535,15 @@ async function handleAgentMessage(client: any, act: Actor, channelId: string, th
   await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, text: result.text, mrkdwn: true });
 
   for (const p of result.proposals) {
+    if (OWNER_ONLY.has(p.tool) && context && context.role !== "owner") {
+      const sent = await postProposal(client, act.teamId, act.userId, p.tool, p.input, channelId).catch(() => ({ ok: false, channel: channelId }));
+      await client.chat.postMessage({
+        channel: channelId,
+        thread_ts: threadTs,
+        text: sent.ok ? `📨 Sent to the owner for approval: ${summarize(p.tool, p.input)}. They are tagged in <#${sent.channel}>.` : "⚠️ I could not reach the owner's channel. Try again in a moment.",
+      });
+      continue;
+    }
     const id = randomUUID();
     savePendingAction({ id, teamId: act.teamId, userId: act.userId, channelId, tool: p.tool, input: p.input, createdAt: Date.now() });
     const blocks = [
@@ -573,6 +593,53 @@ app.action("ns_agent_confirm", async ({ ack, body, client, context, respond }) =
     if (!(err instanceof NsError && err.status === 422)) console.error("confirm failed:", err);
     await respond({ replace_original: true, text: `⚠️ ${reason}` });
   }
+});
+
+app.action("ns_prop_approve", async ({ ack, body, client, respond }) => {
+  await ack();
+  const id = (body as any).actions[0].value as string;
+  const teamId = (body as any).team?.id ?? "";
+  const clicker = (body as any).user.id as string;
+  const act: Actor = { kind: "slack", teamId, userId: clicker };
+  const prop = loadProposal(teamId, id);
+  if (!prop) return void (await respond({ replace_original: false, response_type: "ephemeral", text: "That proposal was already handled or has expired." }));
+  if (expired(prop)) {
+    takeProposal(teamId, id);
+    return void (await respond({ replace_original: true, blocks: proposalBlocks(prop, { text: "⏰ Expired. Ask again." }), text: "Expired." }));
+  }
+  try {
+    const me = await callAs<OverviewData>(client, act, "overview");
+    if (me.role !== "owner") return void (await respond({ replace_original: false, response_type: "ephemeral", text: "Only the owner can approve this." }));
+  } catch (err) {
+    return void (await respond({ replace_original: false, response_type: "ephemeral", text: `⚠️ ${err instanceof NsError ? friendly(err) : "Could not check your role."}` }));
+  }
+  if (!takeProposal(teamId, id)) return; // a double click: the first one runs it
+  try {
+    const result = await dispatchTool(prop.tool, act, prop.input, id);
+    await postRequestCard(client, act, prop.channelId, result);
+    refreshSoon(teamId, 3000);
+    await respond({ replace_original: true, text: "Approved.", blocks: proposalBlocks(prop, { text: `✅ Approved by <@${clicker}> and submitted.${result?.next ? ` ${result.next}` : ""}` }) });
+  } catch (err: any) {
+    const reason = err instanceof NsError && err.status === 422 ? friendly(err) : "Something went wrong, please try again.";
+    if (!(err instanceof NsError && err.status === 422)) console.error("proposal approve failed:", err);
+    await respond({ replace_original: true, text: "Failed.", blocks: proposalBlocks(prop, { text: `⚠️ <@${clicker}> approved, but it could not be submitted: ${reason}` }) });
+  }
+});
+
+app.action("ns_prop_decline", async ({ ack, body, respond }) => {
+  await ack();
+  const id = (body as any).actions[0].value as string;
+  const teamId = (body as any).team?.id ?? "";
+  const clicker = (body as any).user.id as string;
+  const prop = loadProposal(teamId, id);
+  if (!prop) return void (await respond({ replace_original: false, response_type: "ephemeral", text: "That proposal was already handled or has expired." }));
+  if (clicker !== prop.by) {
+    // the owner may decline; anyone else may not. The backend decides who the owner is, so check with the people list.
+    const owners = await ownerIds(teamId).catch(() => [] as string[]);
+    if (!owners.includes(clicker)) return void (await respond({ replace_original: false, response_type: "ephemeral", text: "Only the owner or the person who asked can decline this." }));
+  }
+  if (!takeProposal(teamId, id)) return;
+  await respond({ replace_original: true, text: "Declined.", blocks: proposalBlocks(prop, { text: `✖ Declined by <@${clicker}>.` }) });
 });
 
 app.event("app_mention", async ({ event, client, context, body }) => {
