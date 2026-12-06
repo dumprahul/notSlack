@@ -9,6 +9,10 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@privy-io/node": "0.42.0",
+    "@privy-io/react-auth": "3.52.0",
+    "@solana/kit": "8.6.0",
+    "@stripe/stripe-js": "1.54.2",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "framer-motion": "^15.0.1",
