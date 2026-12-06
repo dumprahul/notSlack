@@ -50,6 +50,10 @@ export interface Business {
   approvals_channel: string | null;
   name: string | null;
   owner_privy_user_id: string | null;
+  owner_email: string | null;
+  /** Own broadcaster for this business (privy:<walletId>); null = the shared notSlack relayer. */
+  broadcaster_ref: string | null;
+  broadcaster_address: string | null;
   onboarding: Onboarding;
 }
 /** Portal onboarding progress (business.onboarding). */
@@ -275,6 +279,72 @@ export async function setCursor(sql: Sql, gov: string, block: bigint) {
             ON CONFLICT (gov_account) DO UPDATE SET last_block = GREATEST(indexer_cursor.last_block, EXCLUDED.last_block)`;
 }
 
+// ---------------------------------------------------------------- chain transactions (the Transactions tab)
+export interface ChainTx {
+  business_id: string;
+  hash: string;
+  block: bigint | null;
+  at: Date | null;
+  from_address: string;
+  to_address: string | null;
+  value: bigint;
+  tag: string;
+  label: string;
+  status: "success" | "reverted" | "pending";
+  gas_used: bigint | null;
+  fee_wei: bigint | null;
+  request_id: string | null;
+  details: Record<string, unknown>;
+  source: string;
+  created_at: Date;
+}
+export interface ChainTxInput {
+  businessId: string;
+  hash: string;
+  block?: bigint;
+  at?: Date;
+  from: string;
+  to?: string | null;
+  value?: bigint;
+  tag: string;
+  label: string;
+  status: ChainTx["status"];
+  gasUsed?: bigint;
+  feeWei?: bigint;
+  requestId?: string | null;
+  details?: Record<string, unknown>;
+  source: string;
+}
+/**
+ * Insert or merge. Chain facts (block, time, status, gas) take the newer non-empty value; the tag and label stay as
+ * first written unless that was only a generic fallback (`call.*`), so a service's specific tag ("gas.fund") is
+ * never replaced by the Indexer's guess.
+ */
+export async function recordChainTx(sql: Sql, t: ChainTxInput) {
+  await sql`INSERT INTO chain_tx (business_id, hash, block, at, from_address, to_address, value, tag, label, status, gas_used, fee_wei, request_id, details, source)
+            VALUES (${t.businessId}, ${lc(t.hash)}, ${t.block ?? null}, ${t.at ?? null}, ${lc(t.from)}, ${t.to ? lc(t.to) : null}, ${t.value ?? 0n},
+                    ${t.tag}, ${t.label}, ${t.status}, ${t.gasUsed ?? null}, ${t.feeWei ?? null}, ${t.requestId ?? null}, ${sql.json((t.details ?? {}) as any)}, ${t.source})
+            ON CONFLICT (business_id, hash) DO UPDATE SET
+              block      = COALESCE(EXCLUDED.block, chain_tx.block),
+              at         = COALESCE(EXCLUDED.at, chain_tx.at),
+              status     = CASE WHEN EXCLUDED.status = 'pending' THEN chain_tx.status ELSE EXCLUDED.status END,
+              gas_used   = COALESCE(EXCLUDED.gas_used, chain_tx.gas_used),
+              fee_wei    = COALESCE(EXCLUDED.fee_wei, chain_tx.fee_wei),
+              request_id = COALESCE(chain_tx.request_id, EXCLUDED.request_id),
+              tag        = CASE WHEN chain_tx.tag LIKE 'call.%' THEN EXCLUDED.tag ELSE chain_tx.tag END,
+              label      = CASE WHEN chain_tx.tag LIKE 'call.%' THEN EXCLUDED.label ELSE chain_tx.label END,
+              details    = EXCLUDED.details || chain_tx.details`;
+}
+/** Newest first (pending ones, which have no block yet, on top). */
+export async function chainTxs(sql: Sql, businessId: string, limit = 200) {
+  return sql<ChainTx[]>`SELECT * FROM chain_tx WHERE business_id = ${businessId}
+                        ORDER BY block DESC NULLS FIRST, created_at DESC LIMIT ${limit}`;
+}
+export async function chainTxExists(sql: Sql, businessId: string, hash: string) {
+  const [r] = await sql`SELECT 1 FROM chain_tx WHERE business_id = ${businessId} AND hash = ${lc(hash)} AND status <> 'pending'`;
+  return !!r;
+}
+
 // ---------------------------------------------------------------- lookups used by the relayer / indexer
 export async function principalBySignerRef(sql: Sql, businessId: string, signerRef: string) {
   const [row] = await sql<Principal[]>`SELECT * FROM (${PRINCIPALS(sql)}) p WHERE business_id = ${businessId} AND signer_ref = ${signerRef}`;
@@ -337,14 +407,22 @@ export async function requestByKey(sql: Sql, businessId: string, requestKey: str
 
 // ---------------------------------------------------------------- portal (Privy logins)
 /** A business the portal creates before onboarding: no 0xGov / vault yet. */
-export async function createPortalBusiness(sql: Sql, b: { slug: string; name: string; ownerWallet: string; ownerPrivyUserId: string; factory: string }) {
+export async function createPortalBusiness(sql: Sql, b: { slug: string; name: string; ownerWallet: string; ownerPrivyUserId: string; ownerEmail?: string; factory: string }) {
   const [row] = await sql<Business[]>`
-    INSERT INTO business (slug, name, owner_wallet, owner_privy_user_id, factory)
-    VALUES (${b.slug}, ${b.name}, ${lc(b.ownerWallet)}, ${b.ownerPrivyUserId}, ${lc(b.factory)})
-    ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name
+    INSERT INTO business (slug, name, owner_wallet, owner_privy_user_id, owner_email, factory)
+    VALUES (${b.slug}, ${b.name}, ${lc(b.ownerWallet)}, ${b.ownerPrivyUserId}, ${b.ownerEmail ? lc(b.ownerEmail) : null}, ${lc(b.factory)})
+    ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, owner_email = COALESCE(EXCLUDED.owner_email, business.owner_email)
       WHERE business.owner_privy_user_id = EXCLUDED.owner_privy_user_id AND business.gov_account IS NULL
     RETURNING *`;
   return row; // undefined: the slug belongs to someone else (or is already live)
+}
+/** The owner's own business with this slug (to resume a run that stopped after the account was minted). */
+export async function ownedBusinessBySlug(sql: Sql, slug: string, ownerPrivyUserId: string) {
+  const [row] = await sql<Business[]>`SELECT * FROM business WHERE slug = ${slug} AND owner_privy_user_id = ${ownerPrivyUserId}`;
+  return row;
+}
+export async function setBusinessBroadcaster(sql: Sql, id: string, ref: string | null, address: string | null) {
+  await sql`UPDATE business SET broadcaster_ref = ${ref}, broadcaster_address = ${address ? lc(address) : null} WHERE id = ${id}`;
 }
 export async function setBusinessChain(sql: Sql, id: string, gov: string, vault: string) {
   await sql`UPDATE business SET gov_account = ${lc(gov)}, vault = ${lc(vault)} WHERE id = ${id}`;
@@ -418,4 +496,24 @@ export async function listTeam(sql: Sql, businessId: string) {
 }
 export async function listRequests(sql: Sql, businessId: string, limit = 100) {
   return sql<RequestRow[]>`SELECT * FROM request WHERE business_id = ${businessId} ORDER BY created_at DESC LIMIT ${limit}`;
+}
+
+/** Names for every address a business knows: owner, team, agents, suppliers, its own broadcaster (lowercase keys). */
+export async function addressBook(sql: Sql, businessId: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const [b] = await sql<Business[]>`SELECT * FROM business WHERE id = ${businessId}`;
+  if (!b) return out;
+  for (const s of await sql<{ address: string; name: string }[]>`SELECT address, name FROM supplier WHERE business_id = ${businessId}`) out[lc(s.address)] = s.name;
+  for (const a of await sql<{ address: string | null; name: string }[]>`SELECT address, name FROM agent WHERE business_id = ${businessId}`) if (a.address) out[lc(a.address)] = a.name;
+  for (const m of await sql<{ address: string | null; display_name: string | null; email: string | null }[]>`SELECT address, display_name, email FROM member WHERE business_id = ${businessId}`)
+    if (m.address) out[lc(m.address)] = m.display_name ?? m.email ?? m.address;
+  if (b.broadcaster_address) out[lc(b.broadcaster_address)] = "Broadcaster";
+  out[lc(b.owner_wallet)] = "Owner";
+  return out;
+}
+
+/** Businesses someone can open in the portal: a Privy owner, or a member who signs in by email. */
+export async function portalBusinesses(sql: Sql) {
+  return sql<Business[]>`SELECT * FROM business b WHERE gov_account IS NOT NULL AND (owner_privy_user_id IS NOT NULL
+    OR EXISTS (SELECT 1 FROM member m WHERE m.business_id = b.id AND m.email IS NOT NULL AND m.status = 'active'))`;
 }
