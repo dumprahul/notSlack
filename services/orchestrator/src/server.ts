@@ -6,7 +6,7 @@ import { createServer, type Server } from "node:http";
 import { z } from "zod";
 import { AUTH_HEADER, fromWire, toWire, verifyBody } from "@notslack/shared";
 import { Rejected } from "./errors.ts";
-import type { Actor, Orchestrator, OwnerFn } from "./orchestrator.ts";
+import { describe, type Actor, type Orchestrator, type OwnerFn } from "./orchestrator.ts";
 import type { Portal, PortalUser } from "./portal.ts";
 
 const str = z.string().min(1).max(200);
@@ -73,6 +73,8 @@ const PORTAL = {
   updateTeam: z.object({ businessId: bid, members: z.array(z.object({ name: str, email: z.string().max(200), roles: z.array(z.string()).max(6) })).max(30), agents: z.array(z.object({ name: str, type: z.enum(["worker", "watchdog"]), canRequest: z.boolean().optional(), canAutoPay: z.boolean().optional(), canSwap: z.boolean().optional() })).max(10) }),
   revoke: z.object({ businessId: bid, kind: z.enum(["member", "agent"]), id: z.string().uuid() }),
   rotateAgentKey: z.object({ businessId: bid, id: z.string().uuid() }),
+  slackConnectCode: z.object({ businessId: bid }),
+  slackDisconnect: z.object({ businessId: bid }),
 } as const;
 type PortalAction = keyof typeof PORTAL;
 
@@ -94,6 +96,8 @@ function runPortal(p: Portal, action: PortalAction, u: PortalUser, i: any) {
     case "updateTeam": return p.updateTeam(u, i.businessId, { members: i.members, agents: i.agents });
     case "revoke": return p.revoke(u, i.businessId, i.kind, i.id);
     case "rotateAgentKey": return p.rotateAgentKey(u, i.businessId, i.id);
+    case "slackConnectCode": return p.slackConnectCode(u, i.businessId);
+    case "slackDisconnect": return p.slackDisconnect(u, i.businessId);
   }
 }
 
@@ -112,12 +116,45 @@ const INPUT = {
   timeLockChange: z.object({ seconds: z.union([z.bigint(), z.string().regex(/^\d{1,10}$/).transform(BigInt), z.number().int().positive().transform(BigInt)]), reason: z.string().max(500).optional() }),
   timeLockSubmit: z.object({ requestId: z.string().uuid(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/) }),
   overview: z.object({}),
+  // Slack reads (members) and owner actions (the Slack user linked as the owner; signed with the portal session signer)
+  requests: z.object({}),
+  team: z.object({}),
+  activity: z.object({}),
+  transactions: z.object({}),
+  policies: z.object({}),
+  ownerAction: z.object({
+    op: z.enum(["change", "release", "cancel", "timeLock"]),
+    change: z
+      .union([
+        z.object({ op: z.literal("setTokenPolicy"), token, policy: policyUnits, reason: z.string().max(500).optional() }),
+        z.object({ op: z.literal("unpause"), reason: z.string().max(500).optional() }),
+        z.object({ op: z.literal("setRecipient"), address: z.string().regex(/^0x[0-9a-fA-F]{40}$/), ok: z.boolean(), name: z.string().min(1).max(80).optional(), reason: z.string().max(500).optional() }),
+        z.object({ op: z.literal("setSwapParams"), maxSlippageBps: z.number().int().min(0).max(1000), maxAgentSwapsPerDay: z.number().int().min(0).max(255), reason: z.string().max(500).optional() }),
+      ])
+      .optional(),
+    requestId: z.string().uuid().optional(),
+    seconds: z.union([z.string().regex(/^\d{1,10}$/), z.number().int().positive()]).transform((x) => BigInt(x)).optional(),
+    reason: z.string().max(500).optional(),
+  }),
 } as const;
+const SLACK = {
+  bind: z.object({ code: str, teamId: str, teamName: z.string().max(200).optional() }),
+  people: z.object({ teamId: str }),
+  link: z.object({ teamId: str, slackUserId: str, email: z.string().email().max(200) }),
+  feed: z.object({ teamId: str }),
+} as const;
+type SlackAction = keyof typeof SLACK;
 type Action = keyof typeof INPUT;
 /** Spec §13.3 MCP tools. The principal's roles still decide: veto needs VETOER, pause GUARDIAN (Risk Agent). */
 const AGENT_ACTIONS = new Set<Action>(["requestPayment", "autoPay", "swap", "veto", "pause", "overview"]);
 
-function run(o: Orchestrator, action: Action, actor: Actor, i: any) {
+async function run(o: Orchestrator, action: Action, actor: Actor, i: any, portal?: Portal) {
+  const out = await runRaw(o, action, actor, i, portal);
+  // the raw row has base-unit amounts and addresses: add the human version for cards (Slack) and agents
+  if (out && typeof out === "object" && "request" in out && (out as any).request?.fn && (out as any).request.business_id) return { ...out, view: describe((out as any).request) };
+  return out;
+}
+function runRaw(o: Orchestrator, action: Action, actor: Actor, i: any, portal?: Portal): Promise<unknown> | unknown {
   switch (action) {
     case "requestPayment": return o.requestPayment(actor, i);
     case "autoPay": return o.autoPay(actor, i);
@@ -133,6 +170,28 @@ function run(o: Orchestrator, action: Action, actor: Actor, i: any) {
     case "timeLockChange": return o.timeLockChange(actor, i.seconds, i.reason);
     case "timeLockSubmit": return o.timeLockSubmit(actor, i.requestId, i.signature);
     case "overview": return o.overview(actor);
+    case "requests":
+    case "team":
+    case "activity":
+    case "transactions":
+    case "policies": {
+      if (actor.kind !== "slack" || !portal) throw new Rejected("NotSupported", `${action} is a Slack read`);
+      return portal.slackRead(actor.teamId, actor.userId, action);
+    }
+    case "ownerAction": {
+      if (actor.kind !== "slack" || !portal) throw new Rejected("NotSupported", "owner actions through the API are for the Slack app");
+      const base = { reason: i.reason as string | undefined };
+      if (i.op === "change") {
+        if (!i.change) throw new Rejected("BadRequest", "change is missing");
+        return portal.slackOwner(actor.teamId, actor.userId, { op: "change", change: i.change });
+      }
+      if (i.op === "timeLock") {
+        if (!i.seconds) throw new Rejected("BadRequest", "seconds is missing");
+        return portal.slackOwner(actor.teamId, actor.userId, { op: "timeLock", seconds: i.seconds, ...base });
+      }
+      if (!i.requestId) throw new Rejected("BadRequest", "requestId is missing");
+      return portal.slackOwner(actor.teamId, actor.userId, { op: i.op, requestId: i.requestId });
+    }
   }
 }
 
@@ -146,6 +205,8 @@ export function createOrchestratorServer(o: Orchestrator, secret: string, portal
     if (req.method === "GET" && req.url === "/health") return send(200, { ok: true });
     const pm = req.method === "POST" && /^\/portal\/([A-Za-z]+)$/.exec(req.url ?? "");
     if (pm) return handlePortal(pm[1] as PortalAction);
+    const sm = req.method === "POST" && /^\/slack\/([A-Za-z]+)$/.exec(req.url ?? "");
+    if (sm) return handleSlack(sm[1] as SlackAction);
     const m = req.method === "POST" && /^\/v1\/([A-Za-z]+)$/.exec(req.url ?? "");
     const action = m && (m[1] as Action);
     if (!action || !(action in INPUT)) return send(404, { error: "not found" });
@@ -177,6 +238,34 @@ export function createOrchestratorServer(o: Orchestrator, secret: string, portal
       }
     }
 
+    async function handleSlack(action: SlackAction) {
+      if (!portal || !(action in SLACK)) return send(404, { error: "not found" });
+      let body = "";
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 65_536) return send(413, { error: "too large" });
+      }
+      if (!verifyBody(secret, body, req.headers[AUTH_HEADER] as string | undefined)) return send(401, { error: "unauthorized" });
+      let input: any;
+      try {
+        input = SLACK[action].parse(fromWire(body));
+      } catch {
+        return send(400, { error: "bad request" });
+      }
+      try {
+        switch (action) {
+          case "bind": return send(200, await portal.slackBind(input.code, input.teamId, input.teamName));
+          case "people": return send(200, await portal.slackPeople(input.teamId));
+          case "link": return send(200, await portal.slackLink(input.teamId, input.slackUserId, input.email));
+          case "feed": return send(200, await portal.slackFeed(input.teamId));
+        }
+      } catch (e) {
+        if (e instanceof Rejected) return send(422, { error: e.code, reason: e.message });
+        console.error(`slack ${action} failed:`, (e as Error).message);
+        return send(500, { error: "internal" });
+      }
+    }
+
     let body = "";
     for await (const chunk of req) {
       body += chunk;
@@ -205,7 +294,7 @@ export function createOrchestratorServer(o: Orchestrator, secret: string, portal
     if (!parsed.success) return send(400, { error: "bad request", issues: parsed.error.issues.map((x) => `${x.path.join(".")}: ${x.message}`) });
 
     try {
-      return send(200, await run(o, action, actor, parsed.data));
+      return send(200, await run(o, action, actor, parsed.data, portal));
     } catch (e) {
       if (e instanceof Rejected) {
         try {

@@ -40,6 +40,8 @@ import { Rejected } from "./errors.ts";
 import { describe, type Actor, type Orchestrator } from "./orchestrator.ts";
 import { fromUnits } from "./amounts.ts";
 
+type Ctx = Awaited<ReturnType<Orchestrator["resolve"]>>;
+
 /** The signed-in Privy user, as the portal's server verified it. */
 export interface PortalUser {
   userId: string;
@@ -239,6 +241,8 @@ export function createPortal(deps: PortalDeps) {
     const memberships = await db.businessesForPrivyUser(sql, u.userId, u.email);
     if (u.email) await sql`UPDATE business SET owner_email = ${u.email.toLowerCase()} WHERE owner_privy_user_id = ${u.userId} AND owner_email IS DISTINCT FROM ${u.email.toLowerCase()}`;
     for (const m of memberships) if (m.principal) await db.linkMemberPrivy(sql, m.principal.id, u.userId);
+    // Slack owner actions sign through this wallet with the session signer, so remember its id
+    if (u.wallet) for (const m of memberships) if (m.role === "owner") await db.setOwnerWalletId(sql, m.business.id, u.wallet.id);
     return {
       user: { id: u.userId, email: u.email ?? null, wallet: u.wallet?.address ?? null },
       /** The shared notSlack relayer (the default broadcaster). */
@@ -255,6 +259,7 @@ export function createPortal(deps: PortalDeps) {
         gov: m.business.gov_account,
         vault: m.business.vault,
         onboarding: m.business.onboarding?.status ?? (m.business.vault ? "done" : "draft"),
+        slackConnected: !!m.business.slack_team_id,
         broadcaster: m.business.broadcaster_address ?? (m.business.gov_account ? deps.broadcaster.account.address.toLowerCase() : null),
       })),
     };
@@ -424,15 +429,15 @@ export function createPortal(deps: PortalDeps) {
   }
 
   // ---------------------------------------------------------- tables
-  async function requests(u: PortalUser, businessId: string) {
-    const ctx = await o.resolve(asPrivy(u, businessId));
-    const team = await db.listTeam(sql, businessId);
+  const requests = async (u: PortalUser, businessId: string) => requestsOf(await o.resolve(asPrivy(u, businessId)));
+  async function requestsOf(ctx: Ctx) {
+    const team = await db.listTeam(sql, ctx.business.id);
     const nameOf = (a: string) => team.find((t) => t.address.toLowerCase() === a.toLowerCase())?.name ?? (a.toLowerCase() === ctx.business.owner_wallet.toLowerCase() ? "Owner" : a);
     return (await db.listRequests(sql, ctx.business.id)).map((r) => ({ ...describe(r), requester: nameOf(r.requester), token: r.token, createdAt: r.created_at.toISOString(), deadline: r.deadline?.toISOString(), details: r.details }));
   }
 
-  async function team(u: PortalUser, businessId: string) {
-    const ctx = await o.resolve(asPrivy(u, businessId));
+  const team = async (u: PortalUser, businessId: string) => teamOf(await o.resolve(asPrivy(u, businessId)));
+  async function teamOf(ctx: Ctx) {
     return {
       owner: { name: "Owner", address: ctx.business.owner_wallet },
       members: (await db.listTeam(sql, ctx.business.id)).map((t) => ({ kind: t.kind, id: t.id, name: t.name, email: t.email, address: t.address, roles: t.roles, status: t.status, wallet: t.signer_ref.split(":")[0] })),
@@ -443,8 +448,8 @@ export function createPortal(deps: PortalDeps) {
    * The activity feed: what people and agents did, in words. Internal plumbing (signer / relayer steps) is left out;
    * refused attempts are in, so the owner sees what an agent tried and why it was stopped.
    */
-  async function activity(u: PortalUser, businessId: string) {
-    const ctx = await o.resolve(asPrivy(u, businessId));
+  const activity = async (u: PortalUser, businessId: string) => activityOf(await o.resolve(asPrivy(u, businessId)));
+  async function activityOf(ctx: Ctx) {
     const out: { at: string; actor: string; action: string; source: string; text: string; tone: "ok" | "refused" | "pending" | "info"; requestId?: string }[] = [];
     for (const e of await db.auditTrail(sql, ctx.business.id, 300)) {
       const d = describeAudit(e.action as string, (e.payload ?? {}) as Record<string, any>, e.actor as string);
@@ -456,8 +461,8 @@ export function createPortal(deps: PortalDeps) {
   }
 
   /** The Transactions tab: every on-chain tx of the business, tagged, newest first (the Indexer's ledger). */
-  async function transactions(u: PortalUser, businessId: string) {
-    const ctx = await o.resolve(asPrivy(u, businessId));
+  const transactions = async (u: PortalUser, businessId: string) => transactionsOf(await o.resolve(asPrivy(u, businessId)));
+  async function transactionsOf(ctx: Ctx) {
     const book: Record<string, string> = { ...(await db.addressBook(sql, ctx.business.id)) };
     book[deps.broadcaster.account.address.toLowerCase()] ??= "notSlack relayer";
     if (deps.funder) book[deps.funder.account.address.toLowerCase()] ??= "notSlack funder";
@@ -487,8 +492,8 @@ export function createPortal(deps: PortalDeps) {
   }
 
   /** The vault's current per-token policies in whole units (Settings shows and edits these). */
-  async function policies(u: PortalUser, businessId: string) {
-    const ctx = await o.resolve(asPrivy(u, businessId));
+  const policies = async (u: PortalUser, businessId: string) => policiesOf(await o.resolve(asPrivy(u, businessId)));
+  async function policiesOf(ctx: Ctx) {
     const { vaultReader } = await import("./vault.ts");
     const r = vaultReader(client, ctx.vault);
     const out: Partial<Record<Token, PolicyUnits>> = {};
@@ -607,7 +612,93 @@ export function createPortal(deps: PortalDeps) {
     return { ok: true, next: "added 1,000 test OpenUSD and 0.004 ETH to the vault" };
   }
 
-  return { session, onboard: (u: PortalUser, c: PortalConfig) => onboard(u, c), updateTeam, revoke, rotateAgentKey, onboardStatus, requests, team, activity, transactions, policies, ownerChange, ownerRelease, ownerCancel, ownerTimeLock, faucet, asPrivy };
+  // ---------------------------------------------------------- Slack
+  // The Slack app is trusted over HMAC (it verifies Slack's own signatures). It never gets keys: owner actions
+  // below sign through the owner's embedded wallet with the portal's session signer, exactly like the portal.
+
+  /** Owner (portal): a one-time code to type in Slack as `/notslack connect <code>`. */
+  async function slackConnectCode(u: PortalUser, businessId: string) {
+    const b = await ownedBusiness(u, businessId);
+    if (!b.vault) throw new Rejected("NoBusiness", "finish setup first: the treasury isn't live yet");
+    const c = await db.createSlackConnectCode(sql, b.id);
+    return { code: c.code, expiresAt: c.expires_at.toISOString(), connected: !!b.slack_team_id };
+  }
+  /** Owner (portal): disconnect the workspace (members get unlinked; the code flow starts again). */
+  async function slackDisconnect(u: PortalUser, businessId: string) {
+    const b = await ownedBusiness(u, businessId);
+    await db.unbindSlackWorkspace(sql, b.id);
+    await db.audit(sql, { businessId: b.id, actor: "owner", action: "slack.disconnected", source: "portal" });
+    return { ok: true };
+  }
+
+  async function slackBusiness(teamId: string) {
+    const b = await db.businessBySlack(sql, teamId);
+    if (!b?.vault || !b.gov_account) throw new Rejected("NoBusiness", "this Slack workspace isn't connected to a notSlack treasury yet: run /notslack connect <code>");
+    return b;
+  }
+  const slackSummary = (b: db.Business) => ({ businessId: b.id, slug: b.slug, name: b.name ?? b.slug, gov: b.gov_account, vault: b.vault });
+
+  /** Slack app: bind this workspace using the code the owner generated in the portal. */
+  async function slackBind(code: string, teamId: string, teamName?: string) {
+    const b = await db.bindSlackWorkspace(sql, code, teamId);
+    if (!b) throw new Rejected("BadCode", "that code is unknown, already used or expired: generate a new one in the portal (Setup → Slack)");
+    await db.audit(sql, { businessId: b.id, actor: "owner", action: "slack.connected", source: "slack", payload: { teamId, teamName } });
+    return slackSummary(b);
+  }
+
+  /** Slack app: who is in this business and who is already linked to a Slack user. */
+  async function slackPeople(teamId: string) {
+    const b = await slackBusiness(teamId);
+    return { ...slackSummary(b), people: await db.slackPeople(sql, b) };
+  }
+
+  /** Slack app: a Slack user (with the verified email Slack gave us) joins: link them to their notSlack person. */
+  async function slackLink(teamId: string, slackUserId: string, email: string) {
+    const b = await slackBusiness(teamId);
+    const linked = await db.linkSlackUser(sql, b.id, email, slackUserId);
+    if (linked) await db.audit(sql, { businessId: b.id, actor: email, action: "slack.linked", source: "slack", payload: { slackUserId, as: linked.kind } });
+    return { linked: linked ?? null };
+  }
+
+  /** Slack app: everything the feed channels show, in one call (read as the owner; the app posts it by purpose). */
+  async function slackFeed(teamId: string) {
+    const b = await slackBusiness(teamId);
+    const ctx = await o.resolve({ kind: "owner", businessId: b.id });
+    const [reqs, acts, txs, tm] = await Promise.all([requestsOf(ctx), activityOf(ctx), transactionsOf(ctx), teamOf(ctx)]);
+    return { ...slackSummary(b), requests: reqs, activity: acts, transactions: txs, team: tm };
+  }
+
+  /** The business owner as a PortalUser, so the existing owner paths (and their session-signer signing) apply. */
+  function slackOwnerUser(b: db.Business): PortalUser {
+    if (!deps.ownerSigner) throw new Rejected("SignerNeeded", "owner actions from Slack need the portal session signer");
+    if (!b.owner_privy_user_id || !b.owner_wallet_id) throw new Rejected("NoWallet", "the owner must open the portal once so notSlack can finish linking their wallet");
+    return { userId: b.owner_privy_user_id, email: b.owner_email ?? undefined, wallet: { id: b.owner_wallet_id, address: b.owner_wallet as Address } };
+  }
+  type SlackOwnerOp =
+    | { op: "change"; change: Parameters<typeof ownerChange>[2] }
+    | { op: "release"; requestId: string }
+    | { op: "cancel"; requestId: string }
+    | { op: "timeLock"; seconds: bigint; reason?: string };
+  /** Slack app: an owner action. Only the Slack user linked as the owner may call it. */
+  async function slackOwner(teamId: string, slackUserId: string, i: SlackOwnerOp) {
+    const b = await slackBusiness(teamId);
+    if (!b.owner_slack_user_id || b.owner_slack_user_id !== slackUserId)
+      throw new Rejected("MissingRole", "only the owner can do this: link your Slack account to the owner email first");
+    const u = slackOwnerUser(b);
+    switch (i.op) {
+      case "change": return ownerChange(u, b.id, i.change);
+      case "release": return ownerRelease(u, b.id, i.requestId);
+      case "cancel": return ownerCancel(u, b.id, i.requestId);
+      case "timeLock": return ownerTimeLock(u, b.id, i.seconds, i.reason);
+    }
+  }
+  /** Reads for any Slack member (their role decides what the app shows them). */
+  async function slackRead(teamId: string, userId: string, what: "requests" | "team" | "activity" | "transactions" | "policies") {
+    const ctx = await o.resolve({ kind: "slack", teamId, userId });
+    return { requests: requestsOf, team: teamOf, activity: activityOf, transactions: transactionsOf, policies: policiesOf }[what](ctx);
+  }
+
+  return { session, slackConnectCode, slackDisconnect, slackBind, slackPeople, slackLink, slackFeed, slackOwner, slackRead, onboard: (u: PortalUser, c: PortalConfig) => onboard(u, c), updateTeam, revoke, rotateAgentKey, onboardStatus, requests, team, activity, transactions, policies, ownerChange, ownerRelease, ownerCancel, ownerTimeLock, faucet, asPrivy };
 }
 export type Portal = ReturnType<typeof createPortal>;
 

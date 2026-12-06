@@ -96,7 +96,11 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     } else {
       business = await db.businessById(sql, actor.businessId);
     }
-    const isOwner = actor.kind === "owner" || (actor.kind === "privy" && !!business && business.owner_privy_user_id === actor.userId);
+    const isOwner =
+      actor.kind === "owner" ||
+      (actor.kind === "privy" && !!business && business.owner_privy_user_id === actor.userId) ||
+      // the owner linked their Slack account by email (see /slack/link)
+      (actor.kind === "slack" && !!business && !!business.owner_slack_user_id && business.owner_slack_user_id === actor.userId);
     if (!business?.gov_account || !business.vault) throw new Rejected("NoBusiness", "this workspace has no treasury yet");
     if (!isOwner && (!principal || principal.status !== "active")) throw new Rejected("NotAMember", "you are not set up on this treasury");
     return { business, principal, isOwner, gov: business.gov_account as Address, vault: business.vault as Address };
