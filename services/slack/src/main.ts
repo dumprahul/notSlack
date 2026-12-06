@@ -131,7 +131,7 @@ async function callAs<T>(client: any, act: Actor, action: string, input: object 
 function failureText(err: any): string {
   if (err instanceof NsError) {
     if (err.status === 422 || err.code === "NotAMember" || err.code === "NoBusiness") return friendly(err);
-    if (err.status >= 500) return "The treasury backend hit an error. Nothing was submitted; try again in a moment (the owner can check the backend log).";
+    if (err.status >= 500) return `The treasury backend hit an error${err.message && !/^HTTP \d+$|^internal$/.test(err.message) ? `: ${err.message}` : ""}. Nothing was submitted.`;
     return `The backend refused the request (${err.code ?? err.status}): ${err.message}`;
   }
   return "Could not reach the treasury backend. Nothing was submitted; try again in a moment.";

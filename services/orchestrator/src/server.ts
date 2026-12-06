@@ -305,7 +305,7 @@ export function createOrchestratorServer(o: Orchestrator, secret: string, portal
         return send(422, { error: e.code, reason: e.message });
       }
       console.error(`orchestrator ${action} failed:`, (e as Error).message);
-      return send(500, { error: "internal" });
+      return send(500, { error: "internal", reason: (e as Error).message.slice(0, 300) }); // same as the portal path: the callers are our own apps
     }
   });
 }
