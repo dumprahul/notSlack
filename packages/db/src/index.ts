@@ -1,6 +1,6 @@
 // @notslack/db — typed queries over the §13.4 schema.
 // Addresses are stored lowercase; amounts are numeric(78,0) and come back as bigint.
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import postgres from "postgres";
 
@@ -51,6 +51,9 @@ export interface Business {
   name: string | null;
   owner_privy_user_id: string | null;
   owner_email: string | null;
+  owner_slack_user_id: string | null;
+  /** Privy wallet id of the owner's embedded wallet (Slack owner actions sign through it). */
+  owner_wallet_id: string | null;
   /** Own broadcaster for this business (privy:<walletId>); null = the shared notSlack relayer. */
   broadcaster_ref: string | null;
   broadcaster_address: string | null;
@@ -516,4 +519,81 @@ export async function addressBook(sql: Sql, businessId: string): Promise<Record<
 export async function portalBusinesses(sql: Sql) {
   return sql<Business[]>`SELECT * FROM business b WHERE gov_account IS NOT NULL AND (owner_privy_user_id IS NOT NULL
     OR EXISTS (SELECT 1 FROM member m WHERE m.business_id = b.id AND m.email IS NOT NULL AND m.status = 'active'))`;
+}
+
+
+// ---------------------------------------------------------------- Slack (workspace binding, people linked by email)
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const newCode = () => {
+  const pick = () => Array.from({ length: 4 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
+  return `NS-${pick()}-${pick()}`;
+};
+/** A one-time code the owner types in Slack (/notslack connect <code>) to bind that workspace to this business. */
+export async function createSlackConnectCode(sql: Sql, businessId: string, ttlMinutes = 60) {
+  const code = newCode();
+  const [row] = await sql<{ code: string; expires_at: Date }[]>`
+    INSERT INTO slack_connect (code, business_id, expires_at) VALUES (${code}, ${businessId}, now() + ${ttlMinutes} * interval '1 minute')
+    RETURNING code, expires_at`;
+  return row;
+}
+/** Consumes a code (single use) and binds the Slack workspace. Returns undefined for an unknown, used or expired code. */
+export async function bindSlackWorkspace(sql: Sql, code: string, teamId: string) {
+  return sql.begin(async (tx) => {
+    const [c] = await tx<{ business_id: string }[]>`
+      UPDATE slack_connect SET used_at = now() WHERE code = ${code.trim().toUpperCase()} AND used_at IS NULL AND expires_at > now() RETURNING business_id`;
+    if (!c) return undefined;
+    await tx`UPDATE business SET slack_team_id = NULL WHERE slack_team_id = ${teamId} AND id <> ${c.business_id}`;
+    const [b] = await tx<Business[]>`UPDATE business SET slack_team_id = ${teamId} WHERE id = ${c.business_id} RETURNING *`;
+    return b;
+  });
+}
+export async function unbindSlackWorkspace(sql: Sql, businessId: string) {
+  await sql`UPDATE business SET slack_team_id = NULL, owner_slack_user_id = NULL WHERE id = ${businessId}`;
+  await sql`UPDATE member SET slack_user_id = NULL WHERE business_id = ${businessId}`;
+}
+/** Every business that has a Slack workspace (the feed poller walks these). */
+export async function slackBusinesses(sql: Sql) {
+  return sql<Business[]>`SELECT * FROM business WHERE slack_team_id IS NOT NULL AND gov_account IS NOT NULL AND vault IS NOT NULL`;
+}
+/**
+ * Links a Slack user to the person with this email: the owner (owner_email) or a member (member.email).
+ * Slack verifies emails, so the Slack app, which we trust over HMAC, may assert it.
+ */
+export async function linkSlackUser(sql: Sql, businessId: string, email: string, slackUserId: string) {
+  const e = lc(email);
+  const [owner] = await sql<Business[]>`SELECT * FROM business WHERE id = ${businessId} AND lower(owner_email) = ${e}`;
+  if (owner) {
+    await sql`UPDATE business SET owner_slack_user_id = ${slackUserId} WHERE id = ${businessId}`;
+    return { kind: "owner" as const, id: owner.id, roles: ["OWNER"] };
+  }
+  // a Slack id belongs to one person: free it first so re-linking after an email change works
+  const [m] = await sql<{ id: string; roles: string[] }[]>`SELECT id, roles FROM member WHERE business_id = ${businessId} AND email = ${e} AND status = 'active'`;
+  if (!m) return undefined;
+  await sql`UPDATE member SET slack_user_id = NULL WHERE business_id = ${businessId} AND slack_user_id = ${slackUserId} AND id <> ${m.id}`;
+  await sql`UPDATE member SET slack_user_id = ${slackUserId} WHERE id = ${m.id}`;
+  return { kind: "member" as const, id: m.id, roles: m.roles };
+}
+export interface SlackPerson {
+  kind: "owner" | "member" | "agent";
+  id: string;
+  name: string;
+  email: string | null;
+  roles: string[];
+  slackUserId: string | null;
+  status: "active" | "revoked";
+}
+/** Everyone in the business with their Slack link state (owner first). */
+export async function slackPeople(sql: Sql, b: Business): Promise<SlackPerson[]> {
+  const out: SlackPerson[] = [];
+  if (b.owner_email || b.owner_slack_user_id)
+    out.push({ kind: "owner", id: b.id, name: "Owner", email: b.owner_email, roles: ["OWNER"], slackUserId: b.owner_slack_user_id, status: "active" });
+  const members = await sql<{ id: string; name: string; email: string | null; roles: string[]; slack_user_id: string | null; status: "active" | "revoked" }[]>`
+    SELECT id, COALESCE(display_name, email, slack_user_id) AS name, email, roles, slack_user_id, status FROM member WHERE business_id = ${b.id} ORDER BY created_at`;
+  for (const m of members) out.push({ kind: "member", id: m.id, name: m.name, email: m.email, roles: m.roles, slackUserId: m.slack_user_id, status: m.status });
+  const agents = await sql<{ id: string; name: string; roles: string[]; status: "active" | "revoked" }[]>`SELECT id, name, roles, status FROM agent WHERE business_id = ${b.id} ORDER BY created_at`;
+  for (const a of agents) out.push({ kind: "agent", id: a.id, name: a.name, email: null, roles: a.roles, slackUserId: null, status: a.status });
+  return out;
+}
+export async function setOwnerWalletId(sql: Sql, businessId: string, walletId: string) {
+  await sql`UPDATE business SET owner_wallet_id = ${walletId} WHERE id = ${businessId} AND owner_wallet_id IS DISTINCT FROM ${walletId}`;
 }

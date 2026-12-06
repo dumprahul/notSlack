@@ -6,7 +6,7 @@ import * as db from "../src/index.ts";
 const sql = db.connect(process.env.DATABASE_URL_TEST ?? "postgres://localhost/notslack_test");
 before(async () => {
   await sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-  assert.deepEqual(await db.migrate(sql), ["001_init.sql", "002_suppliers_and_swaps.sql", "003_portal.sql", "004_owner_email.sql", "005_broadcaster.sql", "006_chain_tx.sql"]);
+  assert.deepEqual(await db.migrate(sql), ["001_init.sql", "002_suppliers_and_swaps.sql", "003_portal.sql", "004_owner_email.sql", "005_broadcaster.sql", "006_chain_tx.sql", "007_slack.sql"]);
   assert.deepEqual(await db.migrate(sql), [], "migrations are idempotent");
 });
 after(() => sql.end());
