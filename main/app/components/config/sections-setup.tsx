@@ -31,20 +31,80 @@ import {
 
 /* ------------------------------- §7 Slack --------------------------------- */
 
+/** Owner: generate a one-time code, then type `/notslack connect <code>` in the Slack workspace. */
+function SlackConnect() {
+  const { live, business, api, refresh } = usePortal();
+  const [code, setCode] = useState<{ code: string; expiresAt: string }>();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string>();
+  const [copied, setCopied] = useState(false);
+  if (!live || !business?.live)
+    return <span className="text-[13px] text-ink-muted">Available once your treasury is set up. Then you connect Slack from here.</span>;
+  const cmd = code ? `/notslack connect ${code.code}` : "";
+  const make = async () => {
+    setBusy(true);
+    setErr(undefined);
+    try {
+      setCode(await api<{ code: string; expiresAt: string }>("slackConnectCode", { businessId: business.id }));
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const disconnect = async () => {
+    if (!confirm("Disconnect this Slack workspace? Everyone will need to link again.")) return;
+    setBusy(true);
+    try {
+      await api("slackDisconnect", { businessId: business.id });
+      setCode(undefined);
+      await refresh();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {business.slackConnected && <span className="inline-flex items-center gap-1 rounded bg-[#e8f5ec] px-2 py-1 text-[12px] font-medium text-[#15803d]"><Check className="h-3.5 w-3.5" /> Slack connected</span>}
+        <button onClick={make} disabled={busy} className="flex items-center gap-2 rounded-lg bg-[#4A154B] px-3.5 py-2 text-[13px] font-medium text-white hover:opacity-90 disabled:opacity-60">
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquare className="h-4 w-4" />}
+          {business.slackConnected ? "Reconnect with a new code" : "Connect Slack"}
+        </button>
+        {business.slackConnected && (
+          <button onClick={disconnect} disabled={busy} className="rounded-lg border border-hairline bg-white px-3 py-2 text-[13px] text-ink-muted hover:text-ink">Disconnect</button>
+        )}
+      </div>
+      {code && (
+        <div className="rounded-lg border border-hairline bg-[#f7f6f4] p-3 text-[13px] text-ink-muted">
+          <p>In your Slack workspace (with the notSlack app installed), type this as the owner. The code works once and expires at {new Date(code.expiresAt).toLocaleTimeString()}:</p>
+          <div className="mt-2 flex items-center gap-2">
+            <code className="rounded bg-white px-2 py-1 font-mono text-[13px] text-ink">{cmd}</code>
+            <button
+              onClick={() => { void navigator.clipboard?.writeText(cmd); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
+              className="inline-flex items-center gap-1 text-[12px] text-indigo hover:underline"
+            >
+              <Copy className="h-3.5 w-3.5" /> {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+          <p className="mt-2 text-[12px]">notSlack then creates the channels (approvals, treasury, transactions, suppliers, team, agents, settings, activity, alerts), links your team by email and invites them by role.</p>
+        </div>
+      )}
+      {err && <p className="text-[12.5px] text-[#b91c1c]">{err}</p>}
+    </div>
+  );
+}
+
 export function SlackSection({ config, setConfig, mode, readOnly, card }: SectionProps) {
   const ro = !!readOnly;
   return (
-    <SectionCard title="Slack" desc="Where approval cards, veto countdowns and agent FYIs appear. Connect Slack before assigning the team — wallets are created from Slack user IDs." {...card}>
+    <SectionCard title="Slack" desc="Where approval cards, veto countdowns and agent activity appear. Your team is linked by the email they sign in with here, and added to the right channels for their role." {...card}>
       <FieldRow label="Connect Slack">
-        {ro ? (
-          <BoolPill on onLabel="Connected" />
-        ) : (
-          <button className="flex items-center gap-2 rounded-lg bg-[#4A154B] px-3.5 py-2 text-[13px] font-medium text-white hover:opacity-90">
-            <MessageSquare className="h-4 w-4" /> Add to Slack
-          </button>
-        )}
+        <SlackConnect />
       </FieldRow>
-      <FieldRow label="Approvals channel" hint="One per business." badge={mode === "settings" ? "instant" : undefined}>
+      <FieldRow label="Approvals channel" hint="Created for you as #ns-approvals when you connect." badge={mode === "settings" ? "instant" : undefined}>
         {ro ? <ReadValue mono>{config.slackChannel}</ReadValue> : <TextField value={config.slackChannel} mono onChange={(v) => setConfig((c) => ({ ...c, slackChannel: v }))} />}
       </FieldRow>
       <FieldRow label="Bot name" badge={mode === "settings" ? "locked" : undefined}>

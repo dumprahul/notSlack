@@ -30,6 +30,8 @@ export interface BusinessRef {
   onboarding: "draft" | "running" | "done" | "failed";
   /** The business's broadcaster address (null before setup). */
   broadcaster: string | null;
+  /** A Slack workspace is bound to this business. */
+  slackConnected?: boolean;
 }
 interface Session {
   user: { id: string; email: string | null; wallet: string | null };
