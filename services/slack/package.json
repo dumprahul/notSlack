@@ -9,11 +9,12 @@
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.55.1",
     "@slack/bolt": "^4.2.0",
-    "bullmq": "^5.0.0",
     "better-sqlite3": "^11.0.0",
-    "node-html-to-image": "^6.2.0",
-    "dotenv": "^16.4.7"
+    "bullmq": "^5.0.0",
+    "dotenv": "^16.4.7",
+    "node-html-to-image": "^6.2.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
