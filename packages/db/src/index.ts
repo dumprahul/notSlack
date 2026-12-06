@@ -564,6 +564,12 @@ export async function linkSlackUser(sql: Sql, businessId: string, email: string,
   const [owner] = await sql<Business[]>`SELECT * FROM business WHERE id = ${businessId} AND lower(owner_email) = ${e}`;
   if (owner) {
     await sql`UPDATE business SET owner_slack_user_id = ${slackUserId} WHERE id = ${businessId}`;
+    // an owner who is also on the team (same email) acts as that member too, so they can request payments
+    const [self] = await sql<{ id: string }[]>`SELECT id FROM member WHERE business_id = ${businessId} AND email = ${e} AND status = 'active'`;
+    if (self) {
+      await sql`UPDATE member SET slack_user_id = NULL WHERE business_id = ${businessId} AND slack_user_id = ${slackUserId} AND id <> ${self.id}`;
+      await sql`UPDATE member SET slack_user_id = ${slackUserId} WHERE id = ${self.id}`;
+    }
     return { kind: "owner" as const, id: owner.id, roles: ["OWNER"] };
   }
   // a Slack id belongs to one person: free it first so re-linking after an email change works

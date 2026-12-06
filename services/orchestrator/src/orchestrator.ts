@@ -160,7 +160,8 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   /** "Pay Acme 400 USDC for INV-2231". Staff → pay / payLarge by fastCap; agent → agentPay (a human approves). */
   async function requestPayment(actor: Actor, i: { to: string; token: string; amount: string; ref?: string; reason?: string; idempotencyKey?: string }): Promise<Accepted> {
     const ctx = await resolve(actor);
-    const p = ctx.principal!;
+    const p = ctx.principal;
+    if (!p) throw new Rejected("MissingRole", "the owner approves and releases payments but does not request them: a team member with the REQUESTER role makes the request");
     const kind = kindOf(p);
     needRole(ctx, kind === "agent" ? "AI_AGENT" : "REQUESTER");
     const { key, existing } = await newKey(ctx, i.idempotencyKey);
@@ -212,7 +213,8 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   /** Staff → swap (one approver). Agent → agentSwap (one signature, small, agent-allowed pools only). */
   async function swap(actor: Actor, i: { tokenIn: string; tokenOut: string; amountIn: string; reason?: string; idempotencyKey?: string }): Promise<Accepted> {
     const ctx = await resolve(actor);
-    const p = ctx.principal!;
+    const p = ctx.principal;
+    if (!p) throw new Rejected("MissingRole", "the owner approves and releases swaps but does not request them: a team member with the REQUESTER role makes the request");
     const isAgent = kindOf(p) === "agent";
     needRole(ctx, isAgent ? "AI_AGENT" : "REQUESTER");
     const { key, existing } = await newKey(ctx, i.idempotencyKey);
