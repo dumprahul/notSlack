@@ -43,6 +43,7 @@ import { connectWorkspace, linkByEmail, syncPeople, applyAccess } from "./slack/
 import { isAdmin } from "./roles.js";
 import { pollTeam, startFeed } from "./feed.js";
 import { ownerIds } from "./notify.js";
+import { runInvoice } from "./agents/invoiceBot.js";
 import { OWNER_ONLY, expired, loadProposal, postProposal, proposalBlocks, takeProposal } from "./proposals.js";
 
 // ---------------------------------------------------------------------------
@@ -241,6 +242,7 @@ const HELP = [
   "*notSlack commands*",
   "`/notslack overview` — balances, limits, suppliers, pending",
   "`/notslack pay [supplier amount token]` · `/notslack swap [from to amount]`",
+  "`/notslack invoice <pasted invoice>` — Invoice Bot pays it (auto-pay) or sends it for approval",
   "`/notslack requests` · `transactions` · `activity` · `team` · `limits`",
   "`/notslack supplier list` · owner: `supplier add <name> <0xaddress>` · `supplier remove <name>`",
   "`/notslack pause [reason]` (guardian) · owner: `unpause` · `timelock <hours>`",
@@ -260,6 +262,11 @@ app.command("/notslack", async ({ command, ack, client, context }) => {
   try {
     if (verb === "connect") return await connect(client, command, rest[0] ?? "");
     if (verb === "help") return await say("notSlack help", [{ type: "section", text: { type: "mrkdwn", text: HELP } }]);
+
+    if (verb === "invoice") {
+      await say("🧾 Invoice Bot is reading it…");
+      return await handleInvoice(client, act, channelId, undefined, `invoice ${rest.join(" ")}`);
+    }
 
     // ---- overview ----------------------------------------------------------
     if (!verb || verb === "overview" || verb === "balance") {
@@ -522,7 +529,20 @@ app.action("ns_unpause_home", async ({ ack, body, client, context }) => {
 // ---------------------------------------------------------------------------
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
+/** Invoice Bot: read a pasted invoice and pay it (auto-pay) or send it for approval, posting as the bot. */
+async function handleInvoice(client: any, act: Actor, channelId: string, threadTs: string | undefined, text: string) {
+  let me: OverviewData | undefined;
+  try {
+    me = await callAs<OverviewData>(client, act, "overview");
+  } catch (err) {
+    return ephemeral(client, channelId, act.userId, `⚠️ ${err instanceof NsError ? friendly(err) : "Could not check your role."}`);
+  }
+  const out = await runInvoice(text, { asker: me, key: process.env.INVOICE_BOT_KEY }).catch((e) => ({ text: `⚠️ ${e?.message ?? "Invoice Bot failed"}` }));
+  await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, text: out.text, username: "Invoice Bot", icon_emoji: ":receipt:", mrkdwn: true });
+}
+
 async function handleAgentMessage(client: any, act: Actor, channelId: string, threadTs: string | undefined, userText: string, isDm: boolean) {
+  if (/^invoice\b/i.test(userText.trim())) return handleInvoice(client, act, channelId, threadTs, userText.trim());
   let context: OverviewData | undefined;
   try {
     context = await callAs<OverviewData>(client, act, "overview");

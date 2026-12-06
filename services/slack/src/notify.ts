@@ -65,3 +65,9 @@ export async function ownerIds(teamId: string): Promise<string[]> {
   const people = await peopleOf(teamId);
   return people.filter((p) => p.status === "active" && p.slackUserId && p.roles.includes("OWNER")).map((p) => p.slackUserId!);
 }
+
+/** Slack user ids of active, linked people holding any of these roles. */
+export async function idsWithRoles(teamId: string, ...roles: string[]): Promise<string[]> {
+  const people = await peopleOf(teamId);
+  return [...new Set(people.filter((p) => p.kind !== "agent" && p.status === "active" && p.slackUserId && p.roles.some((r) => roles.includes(r))).map((p) => p.slackUserId!))];
+}

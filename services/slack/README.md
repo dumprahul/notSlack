@@ -66,3 +66,14 @@ When a request reaches PENDING (from Slack, the portal or an agent), the app rep
 ## A member asks, the owner approves
 
 Adding or removing a supplier, and unpausing, can only be done by the owner (their wallet signs it). A non-owner who asks for one, with `/notslack supplier add|remove` or in plain words to the assistant, creates a **proposal** (`src/proposals.ts`): a card in `#ns-approvals` with the owner tagged in its thread. The owner clicks **Approve & submit**, and the change goes through the backend as the owner, into the usual time lock and veto window. **Decline** closes it (the owner or the asker can decline). Proposals last 24 hours and are single use. Nothing happens on chain until the owner approves.
+
+## The two portal agents, running in Slack
+
+The portal's agents are identities with a wallet and an API key; this app is what makes them *act* in Slack.
+
+| Agent | What it does in Slack | Needs |
+|---|---|---|
+| **Invoice Bot** | `/notslack invoice <pasted invoice>` (or `@notSlack invoice …`, or a DM starting with `invoice`). It reads the invoice, then pays it with auto-pay (small, auto-pay supplier, has an invoice number, within the auto cap) or sends it for approval, and replies as "Invoice Bot". The asker must be linked staff. | `INVOICE_BOT_KEY` |
+| **Risk Agent** | Watches every pending request on each feed poll and flags supplier-list changes, large payments, unpauses and request bursts in `#ns-alerts`, tagging the owner and guardians. Flags only, unless `RISK_AUTO_VETO=1`: then a HIGH-risk time-locked request is vetoed with its own key. It never pauses by itself. | flagging: nothing; vetoing: `RISK_AGENT_KEY` |
+
+Get each key in the portal: **Team → the agent → New API key** (it is shown once; the old key stops working). Put it in `services/slack/.env`, never in `.env.example`. Optional: `RISK_HIGH_AMOUNT` (default 10000).

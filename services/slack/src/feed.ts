@@ -34,6 +34,7 @@ import { buildApprovalCard, TERMINAL } from "./cards/approval.js";
 import { cardFromView, type RequestView } from "./cards/fromRequest.js";
 import { syncPeople } from "./slack/provision.js";
 import { pingApprovers } from "./notify.js";
+import { riskSweep } from "./agents/riskAgent.js";
 
 type Req = RequestView & { createdAt: string };
 type Tx = { hash: string; at: string; tag: string; label: string; status: string; requestId: string | null; fromName: string | null; toName: string | null };
@@ -206,6 +207,7 @@ export async function pollTeam(teamId: string) {
   const first = !hasSeenAny(teamId, "bootstrap");
   try {
     await syncRequests(c, teamId, feed, first);
+    await riskSweep(c, teamId, feed.requests).catch((e) => console.warn("risk sweep:", e?.message ?? e));
     await syncTransactions(c, teamId, feed, first);
     await syncActivity(c, teamId, feed, first);
     const changed = await syncTeam(c, teamId, feed);

@@ -48,3 +48,24 @@ export function ns<T>(action: string, actor: Actor, input: object = {}): Promise
 export function nsSlack<T>(action: "bind" | "people" | "link" | "feed", input: object): Promise<T> {
   return signedPost<T>(`/slack/${action}`, input);
 }
+
+/** Acts as an AI agent: POST /v1/<action> with `Authorization: Bearer <the agent's API key>`. The key is never logged. */
+export async function agentCall<T>(apiKey: string, action: string, input: object = {}): Promise<T> {
+  const url = process.env.ORCHESTRATOR_URL?.replace(/\/+$/, "");
+  if (!url) throw new Error("ORCHESTRATOR_URL not set");
+  const res = await fetch(`${url}/v1/${action}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await res.text();
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new NsError(`orchestrator answered ${res.status} (not JSON)`, res.status, "BadResponse");
+  }
+  if (!res.ok) throw new NsError(json.reason ?? json.error ?? `HTTP ${res.status}`, res.status, json.error as string);
+  return json as T;
+}

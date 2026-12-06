@@ -138,6 +138,10 @@ export function anthropicModels(apiKey: string): Models {
 
 /** LLM_PROVIDER=openai|gemini|anthropic picks one; otherwise the first key found, in that order of preference: Gemini, OpenAI, Claude. */
 export const llmConfigured = () => Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY);
+export function getModels(): Models {
+  if (override) return override;
+  return pickModels();
+}
 function pickModels(): Models {
   const g = process.env.GEMINI_API_KEY;
   const o = process.env.OPENAI_API_KEY;
