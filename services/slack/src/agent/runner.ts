@@ -25,7 +25,11 @@ export async function runAgent(userMessage: string, actor: Actor, context?: Over
     const r = await runGraph(userMessage, actor, context, threadKey);
     return { ok: true, text: r.text, toolsUsed: r.toolsUsed, proposals: r.proposals, route: r.route };
   } catch (err: any) {
-    console.error("agent graph failed:", err?.message ?? err);
+    const msg = String(err?.message ?? err);
+    console.error("agent graph failed:", msg);
+    if (/credit balance/i.test(msg)) return { ok: false, error: "The Anthropic account behind this assistant is out of credits. Slash commands still work." };
+    if (/401|invalid x-api-key|authentication/i.test(msg)) return { ok: false, error: "The Anthropic API key was rejected. Check ANTHROPIC_API_KEY." };
+    if (/not_found|model/i.test(msg) && /404/.test(msg)) return { ok: false, error: "The configured Claude model was not found. Check ANTHROPIC_MODEL." };
     return { ok: false, error: "Could not reach the AI. Please try again." };
   }
 }
