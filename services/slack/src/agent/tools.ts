@@ -27,6 +27,19 @@ export const NS_TOOLS: Anthropic.Tool[] = [
     },
   },
 
+  ...(["requests", "team", "activity", "transactions", "policies"] as const).map((name) => ({
+    name,
+    description:
+      {
+        requests: "List recent payment, swap and settings requests with their status.",
+        team: "List the members and AI agents with their roles and status.",
+        activity: "The recent activity feed in words, including refused attempts.",
+        transactions: "The recent on-chain transactions of the business, tagged.",
+        policies: "The vault's per-token limits and caps.",
+      }[name],
+    input_schema: { type: "object" as const, properties: {}, required: [] as string[] },
+  })),
+
   // -------------------------------------------------------------------------
   // Payments
   // -------------------------------------------------------------------------
@@ -49,7 +62,8 @@ export const NS_TOOLS: Anthropic.Tool[] = [
         },
         token: {
           type: "string",
-          description: "Token symbol, e.g. \"USDC\", \"USDT\", \"ETH\".",
+          description: "Token symbol: USDC, OpenUSD or ETH.",
+          enum: ["USDC", "OpenUSD", "ETH"],
         },
         reason: {
           type: "string",
@@ -73,11 +87,13 @@ export const NS_TOOLS: Anthropic.Tool[] = [
       properties: {
         tokenIn: {
           type: "string",
-          description: "Token to sell, e.g. \"ETH\", \"USDC\".",
+          description: "Token to sell: USDC, OpenUSD or ETH.",
+          enum: ["USDC", "OpenUSD", "ETH"],
         },
         tokenOut: {
           type: "string",
-          description: "Token to buy, e.g. \"USDC\", \"ETH\".",
+          description: "Token to buy: USDC, OpenUSD or ETH.",
+          enum: ["USDC", "OpenUSD", "ETH"],
         },
         amountIn: {
           type: "string",
@@ -210,7 +226,7 @@ export const NS_TOOLS: Anthropic.Tool[] = [
   {
     name: "unpause",
     description:
-      "Unpause the treasury to resume normal operation. Owner or guardian only. " +
+      "Unpause the treasury to resume normal operation. Owner only (time-locked). " +
       "Use when the user asks to unpause, resume, or unfreeze the treasury.",
     input_schema: {
       type: "object",
@@ -220,32 +236,33 @@ export const NS_TOOLS: Anthropic.Tool[] = [
   },
 
   // -------------------------------------------------------------------------
-  // Owner settings
+  // Owner: suppliers (time-locked; the team can veto during the window)
   // -------------------------------------------------------------------------
   {
-    name: "ownerRequest",
+    name: "addSupplier",
     description:
-      "Submit an owner-level configuration change — e.g., add or remove a supplier, " +
-      "change token policy, enable/disable auto-pay, update swap parameters. " +
-      "These are time-locked and go through the veto window. Use when the user asks to " +
-      "configure the treasury, add a supplier, change limits, or update settings.",
+      "Owner only. Request adding a supplier to the allowlist (goes through the time lock and veto window). " +
+      "Use when the owner asks to add or allow a supplier / payee. Needs the supplier's name and its 0x address.",
     input_schema: {
       type: "object",
       properties: {
-        fn: {
-          type: "string",
-          description:
-            "The specific operation: \"setRecipient\", \"setTokenPolicy\", \"setAutoPay\", \"setSwapParams\".",
-          enum: ["setRecipient", "setTokenPolicy", "setAutoPay", "setSwapParams"],
-        },
-        params: {
-          type: "object",
-          description:
-            "Parameters for the operation. E.g. for setRecipient: {name, address}. " +
-            "For setTokenPolicy: {token, maxPerTx, dailyCap}. For setAutoPay: {supplier, enabled}.",
-        },
+        name: { type: "string", description: "Display name for the supplier." },
+        address: { type: "string", description: "The supplier's 0x… address (42 characters)." },
+        reason: { type: "string", description: "Optional reason." },
       },
-      required: ["fn", "params"],
+      required: ["name", "address"],
+    },
+  },
+  {
+    name: "removeSupplier",
+    description: "Owner only. Request removing a supplier (by name) from the allowlist. Time-locked like adding one.",
+    input_schema: {
+      type: "object",
+      properties: { name: { type: "string", description: "Supplier name exactly as in the overview." }, reason: { type: "string" } },
+      required: ["name"],
     },
   },
 ];
+
+/** Tools that only read: run immediately. Everything else becomes a Confirm card the user must click. */
+export const READ_TOOLS = new Set(["overview", "requests", "team", "activity", "transactions", "policies"]);

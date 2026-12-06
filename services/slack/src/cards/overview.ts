@@ -19,7 +19,7 @@ type PendingItem = {
   id: string;
   fn: string;
   status: string;
-  amount: string;
+  amount?: string;
   supplier?: string;
   reason?: string;
   releaseAt?: string;
@@ -27,12 +27,14 @@ type PendingItem = {
 
 type SupplierInfo = {
   name: string;
+  address?: string;
   autoPay: boolean;
 };
 
 export type OverviewData = {
   business: string;
   role: string;
+  roles?: string[];
   paused: boolean;
   tokens: TokenInfo[];
   suppliers: SupplierInfo[];
@@ -121,8 +123,8 @@ export function buildOverviewBlocks(d: OverviewData): any[] {
   if (d.pending.length > 0) {
     const pendingItems = d.pending.map((p) => {
       const label = p.supplier
-        ? `${p.fn} · ${p.amount} → ${p.supplier}`
-        : `${p.fn} · ${p.amount}`;
+        ? `${p.fn} · ${p.amount ?? ""} → ${p.supplier}`
+        : `${p.fn}${p.amount ? ` · ${p.amount}` : ""}`;
       return [
         emoji("hourglass_flowing_sand"),
         txt("  "),
