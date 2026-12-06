@@ -34,6 +34,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS slack_message (
     request_id TEXT PRIMARY KEY,
+    team_id    TEXT NOT NULL,
     channel_id TEXT NOT NULL,
     ts         TEXT NOT NULL
   );
@@ -100,18 +101,18 @@ export function getChannelMap(teamId: string): Partial<Record<Purpose, string>> 
 // Message map — requestId → where the card lives (for in-place edits)
 // ---------------------------------------------------------------------------
 
-export function saveMessage(requestId: string, channelId: string, ts: string) {
+export function saveMessage(requestId: string, teamId: string, channelId: string, ts: string) {
   db.prepare(`
-    INSERT INTO slack_message (request_id, channel_id, ts)
-    VALUES (?, ?, ?)
-    ON CONFLICT(request_id) DO UPDATE SET channel_id=excluded.channel_id, ts=excluded.ts
-  `).run(requestId, channelId, ts);
+    INSERT INTO slack_message (request_id, team_id, channel_id, ts)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(request_id) DO UPDATE SET team_id=excluded.team_id, channel_id=excluded.channel_id, ts=excluded.ts
+  `).run(requestId, teamId, channelId, ts);
 }
 
-export function getMessage(requestId: string): { channelId: string; ts: string } | null {
+export function getMessage(requestId: string): { teamId: string; channelId: string; ts: string } | null {
   const row = db
-    .prepare("SELECT channel_id, ts FROM slack_message WHERE request_id = ?")
-    .get(requestId) as { channel_id: string; ts: string } | undefined;
+    .prepare("SELECT team_id, channel_id, ts FROM slack_message WHERE request_id = ?")
+    .get(requestId) as { team_id: string; channel_id: string; ts: string } | undefined;
   if (!row) return null;
-  return { channelId: row.channel_id, ts: row.ts };
+  return { teamId: row.team_id, channelId: row.channel_id, ts: row.ts };
 }
