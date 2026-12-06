@@ -518,7 +518,7 @@ async function handleAgentMessage(client: any, act: Actor, channelId: string, th
   } catch {
     /* not linked / not connected: the agent will say so through its tools */
   }
-  const result = await runAgent(userText, act, context);
+  const result = await runAgent(userText, act, context, `${channelId}:${threadTs ?? "main"}`);
   if (!result.ok) return ephemeral(client, channelId, act.userId, `⚠️ ${result.error}`);
 
   await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, text: result.text, mrkdwn: true });

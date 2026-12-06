@@ -43,3 +43,18 @@ npm start
 npm test      # roles, cards, store, HMAC client
 npm run typecheck
 ```
+
+## The assistant (LangGraph + Claude)
+
+`@notSlack` mentions and DMs go through a LangGraph workflow in `src/agent/`:
+
+```
+begin → router → agent ⇄ tools → finish
+```
+
+- **router** (small model, `ANTHROPIC_ROUTER_MODEL`, default `claude-haiku-5-5`) picks a specialist: `analyst` (questions, reports), `payments` (pay, swap), `approvals` (approve, reject, veto, release, cancel), `governance` (pause, unpause, suppliers), `chat`, or `all` for mixed requests.
+- **agent** (`ANTHROPIC_MODEL`, default `claude-opus-5-5`) sees only its specialist's tools, so a question can never move money.
+- **tools** run reads at once. Every change passes `guard.ts` (supplier exists, amount is real and covered, request id is pending, addresses are valid; short ids are expanded) and becomes a Confirm card. Only the asker's click executes it, through the backend.
+- **memory**: each DM or Slack thread keeps its last 12 turns in process, so follow-ups like "same for Beta" work. A restart starts fresh.
+
+Needs `ANTHROPIC_API_KEY` in `services/slack/.env` (never in `.env.example`). `npm test -w @notslack/slack` runs the graph with scripted models, no API calls.
