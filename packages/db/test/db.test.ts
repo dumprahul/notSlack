@@ -86,3 +86,34 @@ test("portal: Privy owner + email member, onboarding progress, team and request 
   assert.deepEqual((await db.listTeam(sql, b.id)).map((t) => [t.kind, t.name, t.email]), [["member", "Priya", "priya@example.com"]]);
   assert.equal((await db.listRequests(sql, b.id)).length, 0);
 });
+
+test("slack: one-time connect code binds a workspace; people link by email (owner and members)", async () => {
+  const owner = "0x00000000000000000000000000000000000000f9";
+  const b = (await db.createPortalBusiness(sql, { slug: "slack-co", name: "Slack Co", ownerWallet: owner, ownerPrivyUserId: "did:privy:sowner", factory: owner }))!;
+  await sql`UPDATE business SET owner_email = 'boss@example.com' WHERE id = ${b.id}`;
+  await db.upsertPortalMember(sql, { businessId: b.id, email: "Dev@Example.com", displayName: "Dev", signerRef: "privy:abcdefghij99", address: "0x00000000000000000000000000000000000000d1", roles: ["REQUESTER"] });
+
+  const { code } = await db.createSlackConnectCode(sql, b.id);
+  assert.match(code, /^NS-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(await db.bindSlackWorkspace(sql, "NS-NOPE-NOPE", "T1"), undefined, "unknown code");
+  assert.equal((await db.bindSlackWorkspace(sql, code.toLowerCase(), "T1"))?.id, b.id, "codes are case-insensitive");
+  assert.equal(await db.bindSlackWorkspace(sql, code, "T2"), undefined, "a code works once");
+  assert.equal((await db.businessBySlack(sql, "T1"))?.id, b.id);
+
+  // people: owner by owner_email, member by member.email (case-insensitive); strangers are not linked
+  assert.deepEqual((await db.linkSlackUser(sql, b.id, "BOSS@example.com", "U_BOSS"))?.kind, "owner");
+  assert.deepEqual((await db.linkSlackUser(sql, b.id, "dev@example.com", "U_DEV"))?.roles, ["REQUESTER"]);
+  assert.equal(await db.linkSlackUser(sql, b.id, "stranger@example.com", "U_X"), undefined);
+  assert.equal((await db.principalBySlack(sql, b.id, "U_DEV"))?.name, "Dev", "the orchestrator now resolves the Slack user");
+  assert.equal((await db.businessBySlack(sql, "T1"))?.owner_slack_user_id, "U_BOSS");
+  const people = await db.slackPeople(sql, (await db.businessById(sql, b.id))!);
+  assert.deepEqual(people.map((p) => [p.kind, p.slackUserId]), [["owner", "U_BOSS"], ["member", "U_DEV"]]);
+  assert.equal((await db.slackBusinesses(sql)).length, 0, "not live (no vault) businesses are not polled");
+
+  // an expired code is refused; unbinding clears the links
+  const old = await db.createSlackConnectCode(sql, b.id, -1);
+  assert.equal(await db.bindSlackWorkspace(sql, old.code, "T3"), undefined, "expired");
+  await db.unbindSlackWorkspace(sql, b.id);
+  assert.equal(await db.businessBySlack(sql, "T1"), undefined);
+  assert.equal((await db.principalBySlack(sql, b.id, "U_DEV")), undefined);
+});
