@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   ShieldCheck,
   ChevronDown,
+  Receipt,
 } from "lucide-react";
 import { usePrivy } from "@privy-io/react-auth";
 import { useState } from "react";
@@ -24,6 +25,7 @@ const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/treasury", label: "Treasury", icon: Wallet },
   { href: "/requests", label: "Requests", icon: ArrowLeftRight },
+  { href: "/transactions", label: "Transactions", icon: Receipt },
   { href: "/suppliers", label: "Suppliers", icon: Building2 },
   { href: "/agents", label: "Agents", icon: Bot },
   { href: "/members", label: "Members", icon: Users },

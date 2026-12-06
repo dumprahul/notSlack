@@ -23,6 +23,7 @@ export function useOnboarding(businessId: string | undefined, enabled = true, ta
   const [st, setSt] = useState<OnboardStatus>();
   const [keys, setKeys] = useState<{ name: string; apiKey: string }[]>([]);
   const [err, setErr] = useState<string>();
+  const [nonce, setNonce] = useState(0); // bump to poll again (after Resume)
   useEffect(() => {
     if (!businessId || !enabled) return;
     let stop = false;
@@ -46,6 +47,14 @@ export function useOnboarding(businessId: string | undefined, enabled = true, ta
       stop = true;
       clearTimeout(timer);
     };
-  }, [businessId, enabled, takeKeys, api, refresh]);
-  return { status: st, keys, error: err, restart: () => setSt((s) => (s ? { ...s, status: "running" } : s)) };
+  }, [businessId, enabled, takeKeys, api, refresh, nonce]);
+  return {
+    status: st,
+    keys,
+    error: err,
+    restart: () => {
+      setSt((s) => (s ? { ...s, status: "running", error: undefined } : s));
+      setNonce((n) => n + 1);
+    },
+  };
 }

@@ -17,9 +17,9 @@ Tick boxes as work lands. Each phase has an **exit gate**. Don't start a phase u
 | P2 | Smart contracts + Foundry tests | P0 (P1 for integration tests) | ✅ (fork test → P3) |
 | P3 | Deploy + seed Uniswap v4 pools | P2 | ✅ deployed + seeded (verify pending) |
 | P4 | `@notslack/blox` integration library | P1, P3 | ✅ live exit gate passed (readBack 69/69) |
-| P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ✅ exit gate passed (Privy backend pending) |
+| P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ✅ exit gate passed + Privy server wallets (P6 gate 31/31 Privy-signed) |
 | P6 | Orchestrator + core flows (§10) | P5 | ✅ + Treasury Guard Hook wired end to end (24h releases pending 2026-12-06) |
-| P7 | Portal onboarding (steps 1–9) | P4, P5 | ⬜ |
+| P7 | Portal onboarding (steps 1–9) | P4, P5 | 🟡 wired to the real backend with Privy login; browser run pending |
 | P8 | Slack app (production version of agent-mock) | P6 | ⬜ |
 | P9 | MCP server + agents (Invoice Bot, Risk Agent) | P6 | ⬜ |
 | P10 | E2E, security pass, demo rehearsal | P7, P8, P9 | ⬜ |
@@ -195,7 +195,8 @@ Wraps the SDK (spec §12). Pure functions + viem clients; no business logic. Cod
 - [x] **DB schema** (spec §13.4) in `packages/db`: `business`, `token_policy`, `member`, `agent`, `request`, `approval`, `execution`, `audit_event` + `indexer_cursor`; SQL migrations; typed queries. Terminal statuses can't be downgraded.
 - [x] **Identity:** Slack user / agent API key ↔ wallet (signer ref) ↔ roles ↔ business (`principalBySlack`, `agentByApiKey`, `principalsWithRole`, revoke)
 - [x] **Signer Service** (`services/signer`): HMAC-authenticated HTTP; signs **only typed intents** (approve, cancel, one-sig agentSwap/agentAutoPay/pause, on-chain request for pay/payLarge/agentPay/swap) and rebuilds every call itself; gov/vault come from our DB; role + active checks; every signature audited (hash only)
-- [ ] **Privy backend:** `privy:` signer refs fail loudly until we have a Privy app + authorization keys (KMS). Local env keys behind `SIGNER_ALLOW_LOCAL_KEYS` for dev.
+- [x] **Privy backend** (2026-12-06): `privy:<walletId>` refs sign with app-owned Privy server wallets (`@privy-io/node` 0.42.0, raw secp256k1 `sign({ hash })` for the EIP-712 digests, `signTransaction` for on-chain requests). `PRIVY_AUTHORIZATION_KEY` is optional, for key-owned wallets. Local env keys stay behind `SIGNER_ALLOW_LOCAL_KEYS` for dev.
+  - Live: `P6_PRIVY=REQUESTER,APPROVER,AGENT` runs the P6 gate with those three on Privy wallets: **31/31** on `p6-live-13`.
 - [x] **Relayer** (`services/relayer`): BullMQ, jobId per request+step (no double submit), per-signer mutex (nonces never interleave), 3 attempts with backoff = re-sign with fresh nonce/deadline, gas drip to requesters, explicit outer gas
 - [x] **Indexer** (`services/indexer`): polls `TransactionEvent` per account (200-block chunks: our RPC's getLogs cap), **sole writer of COMPLETED/FAILED/CANCELLED**, decodes vault errors, matches one-sig records by broadcast hash, idempotent, emits Slack update jobs
 - [x] Audit log for every step (orchestrator stub, signer, relayer, indexer)
@@ -203,7 +204,7 @@ Wraps the SDK (spec §12). Pure functions + viem clients; no business logic. Cod
 
 **Exit gate ✅ (5 Dec 2026):** `services/e2e/p5-gate.ts` ran Signer + Relayer + Indexer against the P4 live account: pay 1 OpenUSD → txId 10 **COMPLETED**; pay 6 OpenUSD → txId 11 **FAILED (AboveFastCap)**, both marked by the Indexer, in 18 s.
 
-**Open:** Privy server wallets (needs the Privy app); KMS for the relayer key; Redis lock if the relayer is scaled past one process.
+**Open:** KMS for the relayer key and Privy authorization keys; Redis lock if the relayer is scaled past one process.
 
 ---
 
@@ -284,15 +285,31 @@ Findings:
 
 ---
 
-## P7 · Portal (`apps/portal`, Next.js)
+## P7 · Portal (`main/`, Next.js 16) 🟡
 
-Onboarding steps 1–9 (spec §9), with Arjun's passkey taps kept to a minimum.
+Onboarding steps 1–9 (spec §9). The owner signs everything with their **Privy embedded wallet**; the backend has Privy sign server-side, authorised by the owner's session token, so setup is one click instead of 4+ passkey taps.
 
-- [ ] 1 Sign up (Privy) · 2 Rules + tokens · 3 Mint Bloxchain account (single broadcaster = Relayer)
-- [ ] 4 Guard config · 5 Connect Slack (OAuth) · 6 Team + agents (server wallets)
-- [ ] 7 Roles · 8 Create vault through `0xGov` (predicted address shown up front) · 9 Test + readBack
-- [ ] Post-launch settings page (submits delayed config changes)
-- [ ] Show the real tap count (batch splitting may push it above 4)
+**How it fits (2026-12-06):**
+
+```
+browser (Privy login) ─ access token ─▶ main/app/api/portal/[action]  (verifies token, looks up email + embedded wallet)
+                                         │ HMAC
+                                         ▼
+                        orchestrator  /portal/<action>  (session, onboard, team, owner changes…)
+                                      /v1/<action>      (staff actions as { kind: "privy", userId, email })
+```
+
+- [x] 1 Sign up / sign in with Privy (email or Google); an Ethereum embedded wallet for every user (`app/(app)/layout.tsx`, `AuthGate`).
+- [x] 2 Rules + tokens · 3 mint · 4 guard · 6 team + agents · 7 roles · 8 createBusiness · 9 read back: `onboard` runs the resumable `onboardBusiness()` in the background; the wizard shows live steps and the real read-back (every check, grouped). A failed run resumes where it stopped.
+  - Team members are added **by email** and get app-owned Privy server wallets (signed for by the Signer); they sign in with that email and see the business as members.
+  - Agents get Privy server wallets and API keys, shown once.
+  - The owner's embedded wallet gets gas from the testnet funder; requesters get a drip.
+- [ ] 5 Connect Slack (OAuth): still a placeholder in the wizard (P8).
+- [x] Post-launch: token limits and swap settings save as real time-locked owner requests; pending changes show with Cancel / Apply (after the window); add supplier; pause / unpause; time lock change; invite members and add agents (re-runs the role planner, which only signs missing grants); revoke; rotate agent keys; testnet faucet.
+- [x] Every page reads live data: dashboard, treasury, requests (approve / reject / veto / release / cancel by role), suppliers, members, agents, settings.
+- [x] Local stack: `npm run dev:stack -w @notslack/e2e` (signer, relayer, indexer, orchestrator with the portal API) writes the shared secrets to `main/.env.local`; then `npm run dev` in `main/`.
+- [ ] Browser run of a fresh org end to end (needs a human Privy login).
+- [ ] Removing an on-chain role after revoke (today revoke stops the member in notSlack; the role stays on-chain).
 
 **Exit gate:** a fresh org (Nimbus Labs, spec §17 config) is fully onboarded from a browser, and `readBack` is green.
 

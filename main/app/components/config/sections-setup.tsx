@@ -271,7 +271,7 @@ export function ReviewSection({ config, businessId, setBusinessId, onDone }: { c
   const { api, refresh, user } = usePortal();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
-  const { status } = useOnboarding(businessId, !!businessId);
+  const { status, restart } = useOnboarding(businessId, !!businessId);
   const problems = toPortalConfig(config).problems;
   const running = !!businessId && (!status || status.status === "running" || status.running);
   const done = status?.status === "done";
@@ -282,8 +282,11 @@ export function ReviewSection({ config, businessId, setBusinessId, onDone }: { c
     setBusy(true);
     setErr(undefined);
     try {
-      const r = await api<{ businessId: string }>("onboard", { config: toPortalConfig(config).config });
+      // resuming a stopped run: send the settings it was started with (the form may be blank after a reload)
+      const saved = failed ? (status as { setup?: unknown } | undefined)?.setup : undefined;
+      const r = await api<{ businessId: string }>("onboard", { config: saved ?? toPortalConfig(config).config });
       setBusinessId(r.businessId);
+      restart(); // poll progress again (a stopped run had ended polling)
       void refresh();
     } catch (e) {
       setErr((e as Error).message);

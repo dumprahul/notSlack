@@ -3,7 +3,7 @@
 // Live data for every portal page, in the shapes of treasury-data.ts (those types are the contract).
 // Reads come from the Orchestrator through /api/portal/<action>; the signed-in user's Privy token rides along.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { usePrivy } from "@privy-io/react-auth";
+import { usePrivy, useSigners } from "@privy-io/react-auth";
 import { setConfigured } from "./config-state";
 import {
   POLICIES,
@@ -28,9 +28,15 @@ export interface BusinessRef {
   gov: string | null;
   vault: string | null;
   onboarding: "draft" | "running" | "done" | "failed";
+  /** The business's broadcaster address (null before setup). */
+  broadcaster: string | null;
 }
 interface Session {
   user: { id: string; email: string | null; wallet: string | null };
+  /** The shared notSlack relayer address (default broadcaster). */
+  relayer?: string;
+  /** The app's session signer; owner actions need it on the owner's embedded wallet. */
+  ownerSigner?: { id: string; ready: boolean } | null;
   businesses: BusinessRef[];
 }
 type Buckets = Record<"payments" | "agentPay" | "autoPay" | "swaps" | "agentSwaps", string>;
@@ -87,6 +93,10 @@ export interface Activity {
   actor: string;
   action: string;
   source: string;
+  /** One line for people ("Invoice Bot tried to pay 300 OpenUSD to CloudHost: refused, AboveAgentCap …"). */
+  text: string;
+  tone: "ok" | "refused" | "pending" | "info";
+  requestId?: string;
 }
 
 export class ApiError extends Error {
@@ -167,6 +177,8 @@ function series(totalUsd: number, requests: TreasuryRequest[], prices: Record<To
 // ------------------------------------------------------------ context
 interface PortalState {
   ready: boolean;
+  /** The shared notSlack relayer address. */
+  relayer?: string;
   user?: Session["user"];
   businesses: BusinessRef[];
   business?: BusinessRef;
@@ -192,10 +204,17 @@ interface PortalState {
 }
 
 const Ctx = createContext<PortalState | null>(null);
+/** Portal actions the backend signs with the owner's embedded wallet. */
+const OWNER_SIGNED = new Set(["onboard", "updateTeam", "ownerChange", "ownerRelease", "ownerCancel", "ownerTimeLock"]);
 const STORE_KEY = "notslack.business";
 
 export function PortalProvider({ children }: { children: React.ReactNode }) {
   const { getAccessToken, authenticated, ready: privyReady } = usePrivy();
+  // useSigners() returns a new function every render: keep it in a ref so api/loadSession stay stable
+  const { addSigners } = useSigners();
+  const addSignersRef = useRef(addSigners);
+  addSignersRef.current = addSigners;
+  const signerRef = useRef<{ id: string; ready: boolean; wallet: string | null } | null>(null);
   const [session, setSession] = useState<Session>();
   const [selected, setSelected] = useState<string | null>(null);
   const [overview, setOverview] = useState<Overview>();
@@ -206,16 +225,37 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const [policyUnits, setPolicyUnits] = useState<Partial<Record<Token, TokenPolicy>>>({});
   const [error, setError] = useState<string>();
 
+  /** Owner signing goes through our session signer: add it to the owner's wallet once (Privy shows a prompt). */
+  const ensureSigner = useCallback(async () => {
+    const sg = signerRef.current;
+    if (!sg || sg.ready) return;
+    if (!sg.wallet) throw new ApiError("NoWallet", "your Privy wallet isn't ready yet: reload and try again", 400);
+    try {
+      await addSignersRef.current({ address: sg.wallet, signers: [{ signerId: sg.id, policyIds: [] }] });
+    } catch (e) {
+      // already added (e.g. on another tab) is fine; anything else means the owner declined or Privy failed
+      if (!/already|exist|duplicate/i.test((e as Error).message ?? "")) throw new ApiError("SignerDeclined", `couldn't add notSlack as a signer on your wallet: ${(e as Error).message}`, 400);
+    }
+    sg.ready = true;
+  }, []);
+
   const api = useCallback(
     async <T,>(action: string, body: Record<string, unknown> = {}): Promise<T> => {
+      if (OWNER_SIGNED.has(action)) await ensureSigner();
       const token = await getAccessToken();
       if (!token) throw new ApiError("Unauthorized", "sign in again", 401);
       const res = await fetch(`/api/portal/${action}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
       const json = (await res.json().catch(() => ({}))) as { error?: string; reason?: string; issues?: string[] };
+      if (json.error === "SignerNeeded" && signerRef.current && !body.__retried) {
+        // the backend says the signer isn't on the wallet yet: add it and try once more
+        signerRef.current.ready = false;
+        await ensureSigner();
+        return api<T>(action, { ...body, __retried: true });
+      }
       if (!res.ok) throw new ApiError(json.error ?? "Error", json.reason ?? json.issues?.join("; ") ?? json.error ?? `request failed (${res.status})`, res.status);
       return json as T;
     },
-    [getAccessToken],
+    [getAccessToken, ensureSigner],
   );
 
   const business = session?.businesses.find((b) => b.id === selected) ?? session?.businesses.find((b) => b.live) ?? session?.businesses[0];
@@ -224,6 +264,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const loadSession = useCallback(async () => {
     try {
       const s = await api<Session>("session");
+      signerRef.current = s.ownerSigner ? { ...s.ownerSigner, wallet: s.user.wallet } : null;
       setSession(s);
       setError(undefined);
     } catch (e) {
@@ -325,6 +366,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     ];
     return {
       ready: !!session,
+      relayer: session?.relayer,
       user: session?.user,
       businesses: session?.businesses ?? [],
       business,

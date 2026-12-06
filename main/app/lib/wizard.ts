@@ -4,6 +4,7 @@ import { POLICIES, type BusinessConfig, type Member } from "./treasury-data";
 
 const STAFF = new Set(["REQUESTER", "FAST_APPROVER", "VETOER", "GUARDIAN"]);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
 
 export function toPortalConfig(c: BusinessConfig) {
   const people = c.roles.filter((m) => !m.roles.includes("OWNER") && m.kind !== "agent");
@@ -20,7 +21,8 @@ export function toPortalConfig(c: BusinessConfig) {
     maxAgentSwapsPerDay: c.maxAgentSwapsPerDay,
     members,
     agents: c.agents.map((a) => ({ name: a.name.trim(), type: a.type, canRequest: a.canRequest, canAutoPay: a.canAutoPay, canSwap: a.canSwap })),
-    ...(c.recovery && EMAIL.test(c.recovery) ? { recovery: c.recovery.toLowerCase() } : {}),
+    ...(c.recovery && (EMAIL.test(c.recovery) || ADDR.test(c.recovery)) ? { recovery: EMAIL.test(c.recovery) ? c.recovery.toLowerCase() : c.recovery } : {}),
+    broadcaster: c.broadcaster ?? "notslack",
   };
 
   const problems: string[] = [];
@@ -39,6 +41,8 @@ export function toPortalConfig(c: BusinessConfig) {
     if (!/^0x[0-9a-fA-F]{40}$/.test(s.address)) problems.push(`${s.name || "a supplier"} needs a full 0x address`);
     if (s.autoPay && !(Number(s.monthlyCap) > 0)) problems.push(`${s.name}: auto-pay needs a monthly cap`);
   }
+  if (c.recovery && !ADDR.test(c.recovery) && !members.some((m) => m.email === c.recovery.toLowerCase()))
+    problems.push("recovery: pick a team member or paste a full 0x address");
   if (new Set(config.agents.map((a) => a.name)).size !== config.agents.length) problems.push("two agents share a name");
   return { config, problems };
 }
@@ -50,6 +54,7 @@ export function blankConfig(ownerEmail?: string | null): BusinessConfig {
     name: "",
     slug: "",
     recovery: "",
+    broadcaster: "notslack",
     admin: ownerEmail ? `You (${ownerEmail})` : "You (owner)",
     timeLockSec: 86_400,
     guardians: [],

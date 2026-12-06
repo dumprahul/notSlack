@@ -64,6 +64,59 @@ const labelForSeconds = (s: number) => Object.entries(SECONDS).find(([, v]) => v
 
 /* ------------------------------ §3 Business ------------------------------- */
 
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
+
+/** Team member (by email) or a pasted 0x address. */
+function RecoveryPicker({ config, onChange }: { config: BusinessConfig; onChange: (v: string) => void }) {
+  const people = config.roles.filter((m) => m.email);
+  const custom = config.recovery !== "" && !people.some((m) => m.email === config.recovery);
+  const field = "w-56 rounded-lg border border-hairline bg-white px-3 py-1.5 text-[13px] text-ink outline-none focus:border-indigo";
+  return (
+    <span className="flex flex-col items-end gap-1.5">
+      <select value={custom ? "__addr" : config.recovery} onChange={(e) => onChange(e.target.value === "__addr" ? "0x" : e.target.value)} className={field}>
+        <option value="">First guardian</option>
+        {people.map((m) => (
+          <option key={m.email} value={m.email}>{m.name} · {m.email}</option>
+        ))}
+        <option value="__addr">Another wallet address…</option>
+      </select>
+      {custom && (
+        <input
+          value={config.recovery}
+          onChange={(e) => onChange(e.target.value.trim())}
+          placeholder="0x…"
+          className={`${field} font-mono ${config.recovery && !ADDR.test(config.recovery) ? "border-[#b91c1c]" : ""}`}
+        />
+      )}
+    </span>
+  );
+}
+
+/** The shared notSlack relayer, or a dedicated broadcaster wallet made for this business. */
+function BroadcasterPicker({ value, readOnly, onChange }: { value: "notslack" | "dedicated"; readOnly: boolean; onChange: (v: "notslack" | "dedicated") => void }) {
+  const { relayer, business } = usePortal();
+  if (readOnly)
+    return <ReadValue mono>{business?.broadcaster ?? (value === "dedicated" ? "Dedicated (created at setup)" : relayer ?? "notSlack relayer")}</ReadValue>;
+  return (
+    <span className="flex w-72 flex-col gap-1.5">
+      {(
+        [
+          ["notslack", "notSlack relayer (shared)", relayer ? `${relayer.slice(0, 10)}…${relayer.slice(-6)}` : "run by notSlack"],
+          ["dedicated", "Dedicated for this business", "A new wallet, its own address, used only by you. Kept topped up on testnet."],
+        ] as const
+      ).map(([k, label, sub]) => (
+        <label key={k} className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${value === k ? "border-indigo bg-indigo/[0.04]" : "border-hairline"}`}>
+          <input type="radio" name="broadcaster" checked={value === k} onChange={() => onChange(k)} className="mt-0.5 accent-[#4f46ff]" />
+          <span className="flex flex-col leading-tight">
+            <span className="text-[13px] text-ink">{label}</span>
+            <span className="font-mono text-[10.5px] text-ink-subtle">{sub}</span>
+          </span>
+        </label>
+      ))}
+    </span>
+  );
+}
+
 /** Guardians come from the team: people with GUARDIAN plus the Risk watchdog agent(s). */
 export const guardiansOf = (c: BusinessConfig) => [
   ...c.roles.filter((m) => m.roles.includes("GUARDIAN")).map((m) => m.name),
@@ -109,24 +162,23 @@ export function BasicsSection({ config, setConfig, mode, readOnly, card }: Secti
       </FieldRow>
 
       <FieldRow
-        label="Recovery person"
-        hint="Takes over if the owner loses access, after the veto window. A team member's email; blank = the first guardian."
+        label="Recovery"
+        hint="Can take over ownership if you lose access, after the veto window. A team member or any wallet address (e.g. a cold wallet). Not your own wallet, not the broadcaster."
         badge={mode === "settings" ? "locked" : undefined}
       >
         {ro || mode === "settings" ? (
-          <ReadValue>{config.recovery || "First guardian"}</ReadValue>
+          <ReadValue mono={/^0x/.test(config.recovery)}>{config.recovery || "First guardian"}</ReadValue>
         ) : (
-          <select
-            value={config.recovery}
-            onChange={(e) => set("recovery", e.target.value)}
-            className="w-56 rounded-lg border border-hairline bg-white px-3 py-1.5 text-[13px] text-ink outline-none focus:border-indigo"
-          >
-            <option value="">First guardian</option>
-            {config.roles.filter((m) => m.email).map((m) => (
-              <option key={m.email} value={m.email}>{m.name} · {m.email}</option>
-            ))}
-          </select>
+          <RecoveryPicker config={config} onChange={(v) => set("recovery", v)} />
         )}
+      </FieldRow>
+
+      <FieldRow
+        label="Broadcaster"
+        hint="The only address allowed to submit your signed actions to the chain (it pays the gas; it can't approve anything). Set once when the account is created."
+        badge={mode === "settings" ? "veto" : undefined}
+      >
+        <BroadcasterPicker value={config.broadcaster ?? "notslack"} readOnly={ro || mode === "settings"} onChange={(v) => set("broadcaster", v)} />
       </FieldRow>
 
       <FieldRow

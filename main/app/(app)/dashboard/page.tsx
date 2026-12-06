@@ -186,6 +186,44 @@ function RequestRow({ r }: { r: TreasuryRequest }) {
   );
 }
 
+const TONE_DOT: Record<string, string> = { ok: "#15803d", refused: "#b91c1c", pending: "#b45309", info: "#8a8798" };
+
+/** What people and agents did, including the attempts the rules refused. */
+function ActivityFeed() {
+  const { activity } = usePortal();
+  const [all, setAll] = useState(false);
+  const rows = all ? activity : activity.slice(0, 12);
+  const refused = activity.filter((a) => a.tone === "refused").length;
+  return (
+    <Card className="p-5">
+      <div className="flex items-center justify-between">
+        <h2 className="text-[17px] font-semibold text-ink">Activity</h2>
+        <span className="font-mono text-[11px] text-ink-subtle">
+          {activity.length} events{refused ? ` · ${refused} refused` : ""}
+        </span>
+      </div>
+      <p className="mt-1 text-[12.5px] text-ink-muted">Requests, approvals, vetoes, on-chain results, and every attempt the rules refused.</p>
+      <ul className="mt-3 divide-y divide-hairline/70">
+        {rows.map((a, i) => (
+          <li key={`${a.at}-${i}`} className="flex items-start gap-2.5 py-2">
+            <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ background: TONE_DOT[a.tone] ?? TONE_DOT.info }} />
+            <span className="min-w-0 flex-1 text-[13px] leading-snug text-ink">{a.text}</span>
+            <span className="shrink-0 font-mono text-[10.5px] text-ink-subtle">
+              {new Date(a.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+            </span>
+          </li>
+        ))}
+        {activity.length === 0 && <li className="py-6 text-center text-[13px] text-ink-muted">Nothing yet.</li>}
+      </ul>
+      {activity.length > 12 && (
+        <button onClick={() => setAll((v) => !v)} className="mt-2 text-[12.5px] text-indigo hover:underline">
+          {all ? "Show less" : `Show all ${activity.length}`}
+        </button>
+      )}
+    </Card>
+  );
+}
+
 export default function DashboardPage() {
   const { live, flows, requests, user } = usePortal();
   const trackingData = flows.value;
@@ -207,6 +245,7 @@ export default function DashboardPage() {
         <div className="flex flex-col gap-5">
           <GettingStarted />
           <Recap />
+          <ActivityFeed />
           <Guardrails />
         </div>
 

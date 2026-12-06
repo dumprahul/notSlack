@@ -7,7 +7,7 @@ import { callOrchestrator } from "../../../lib/server/orchestrator";
 import { userFromToken } from "../../../lib/server/privy";
 
 /** Portal API (POST /portal/<action>, body { user, ...input }). */
-const PORTAL = new Set(["session", "onboard", "onboardStatus", "requests", "team", "activity", "policies", "ownerChange", "ownerRelease", "ownerCancel", "ownerTimeLock", "faucet", "updateTeam", "revoke", "rotateAgentKey"]);
+const PORTAL = new Set(["session", "onboard", "onboardStatus", "requests", "team", "activity", "transactions", "policies", "ownerChange", "ownerRelease", "ownerCancel", "ownerTimeLock", "faucet", "updateTeam", "revoke", "rotateAgentKey"]);
 /** These need the user's JWT: Privy signs with their embedded wallet. */
 const NEEDS_JWT = new Set(["onboard", "updateTeam", "ownerChange", "ownerRelease", "ownerCancel", "ownerTimeLock"]);
 /** Staff actions (POST /v1/<action>, body { actor, ...input }); the member's roles decide. */
@@ -29,6 +29,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ action: st
   }
   delete input.user;
   delete input.actor;
+  delete input.__retried;
 
   const r = PORTAL.has(action)
     ? await callOrchestrator(`/portal/${action}`, { ...input, user: { ...user, ...(NEEDS_JWT.has(action) ? { jwt: token } : {}) } })

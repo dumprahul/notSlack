@@ -238,7 +238,10 @@ export type BusinessConfig = {
   // §3 business basics
   name: string;
   slug: string; // ≤ 32 bytes, locked after launch
+  /** Recovery: a team member's email or any 0x address ("" = the first guardian). */
   recovery: string;
+  /** Who submits this business's signed actions: the shared notSlack relayer or a dedicated one. */
+  broadcaster?: "notslack" | "dedicated";
   admin: string;
   timeLockSec: number; // 86_400 … 7_776_000
   guardians: string[]; // max 3
