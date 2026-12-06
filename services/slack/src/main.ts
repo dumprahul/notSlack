@@ -609,7 +609,7 @@ async function postPaymentCard(
     blocks: buildApprovalCard(cardInput),
   });
 
-  if (posted.ts) saveMessage(req.id, approvalsChannelId, posted.ts as string);
+  if (posted.ts) saveMessage(req.id, act.teamId, approvalsChannelId, posted.ts as string);
 }
 
 async function postSwapCard(
@@ -659,7 +659,7 @@ async function postSwapCard(
     blocks: buildApprovalCard(cardInput),
   });
 
-  if (posted.ts) saveMessage(req.id, approvalsChannelId, posted.ts as string);
+  if (posted.ts) saveMessage(req.id, act.teamId, approvalsChannelId, posted.ts as string);
 }
 
 // ---------------------------------------------------------------------------
@@ -720,11 +720,8 @@ const worker = new Worker(
     }
 
     // Post a one-liner to #ns-treasury on completed payments/swaps
-    if (data.status === "COMPLETED" && (data.fn === "pay" || data.fn === "swap" || data.fn.includes("pay") || data.fn.includes("swap"))) {
-      // We need a teamId here — stored in slack_message table we can extend.
-      // For now we iterate known team channels via the env TEST_TEAM_ID.
-      const teamId = process.env.TEST_TEAM_ID ?? "";
-      const treasuryChannel = teamId ? getChannel(teamId, "ns-treasury") : null;
+    if (data.status === "COMPLETED" && (data.fn.includes("pay") || data.fn.includes("swap"))) {
+      const treasuryChannel = getChannel(msg.teamId, "ns-treasury");
       if (treasuryChannel) {
         const basescan = data.txHash
           ? ` · <https://sepolia.basescan.org/tx/${data.txHash}|Basescan ↗>`
