@@ -18,3 +18,4 @@ export { OpenUSDAbi } from "./abi/OpenUSD.ts";
 export { OracleRouterAbi } from "./abi/OracleRouter.ts";
 export * from "./owner.ts";
 export * from "./onboard.ts";
+export * from "./txlabel.ts";

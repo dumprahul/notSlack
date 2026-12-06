@@ -137,7 +137,9 @@ export async function readBack(client: ReadClient, i: ReadBackInput): Promise<Re
   await expect("agent", o.agents[0], "pay", A.EXECUTE_TIME_DELAY_REQUEST, false);
   await expect("agent", o.agents[0], "pause", A.SIGN_META_REQUEST_AND_APPROVE, false);
   await expect("vetoer", o.vetoers[0], "payLarge", A.SIGN_META_CANCEL, true);
-  await expect("vetoer", o.vetoers[0], "pause", A.SIGN_META_REQUEST_AND_APPROVE, false);
+  // only a vetoer who isn't also a guardian (the Risk Agent is both by design, and guardians may pause)
+  const pureVetoer = o.vetoers.find((v) => !o.guardians.some((g) => g.toLowerCase() === v.toLowerCase()));
+  await expect("vetoer", pureVetoer, "pause", A.SIGN_META_REQUEST_AND_APPROVE, false);
   await expect("guardian", o.guardians[0], "pause", A.SIGN_META_REQUEST_AND_APPROVE, true);
   await expect("guardian", o.guardians[0], "unpause", A.EXECUTE_TIME_DELAY_REQUEST, false);
   await expect("admin", o.admin ?? o.owner, "setTokenPolicy", A.EXECUTE_TIME_DELAY_REQUEST, true);
