@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "privy": {
+      "computedHash": "a65cb3985b1df5658da7ce8d00b314f4c1c3a9efa020b34922d847aa8fc025e1",
+      "source": "docs.privy.io",
+      "sourceType": "well-known",
+      "sourceUrl": "https://docs.privy.io",
+      "wellKnownDigest": "sha256:1af192d400b5371e1a43bb0f0aed80781dfd706769c6481a14b99d3c0ed4f3d4"
+    }
+  },
+  "version": 2
+}
