@@ -18,7 +18,7 @@ Tick boxes as work lands. Each phase has an **exit gate**. Don't start a phase u
 | P3 | Deploy + seed Uniswap v4 pools | P2 | ✅ deployed + seeded (verify pending) |
 | P4 | `@notslack/blox` integration library | P1, P3 | ✅ live exit gate passed (readBack 69/69) |
 | P5 | Backend core: DB, Identity, Signer, Relayer, Indexer | P4 | ✅ exit gate passed (Privy backend pending) |
-| P6 | Orchestrator + core flows (§10) | P5 | ✅ (24h releases pending 2026-12-06) |
+| P6 | Orchestrator + core flows (§10) | P5 | ✅ + Treasury Guard Hook wired end to end (24h releases pending 2026-12-06) |
 | P7 | Portal onboarding (steps 1–9) | P4, P5 | ⬜ |
 | P8 | Slack app (production version of agent-mock) | P6 | ⬜ |
 | P9 | MCP server + agents (Invoice Bot, Risk Agent) | P6 | ⬜ |
@@ -248,6 +248,39 @@ The extended gate passed 30/30 on `p6-live-7`. New checks: Risk Agent vetoes a p
 Findings:
 - **ETH pools drift from the oracle.** Both ETH pools read 374 bps under the ETH/USD feed. The pre-flight refused staff ETH swaps with `BelowOracleFloor`, which is correct: no value lost, no approver click wasted. `contracts/script/Rebalance.s.sol` fixed it (about 4 USDC + 5 OpenUSD). Run it before demos. The drift came back within 30 minutes: ETH/USDC was −47 bps against a 50 bps floor, with the live Chainlink feed moving and the thin pools not following. The P10 demo needs a cron rebalance (threshold 30 bps) or a rebalance right before each ETH swap.
 - **A pause blocks the rest of a gate run on that vault until tomorrow's unpause.** The gate runs pause last and takes `P6_INDEX` so a rerun uses a fresh business.
+
+### Treasury Guard Hook (added 2026-12-06) ✅
+
+The pool itself now enforces the treasury's trading rules. `TreasuryGuardHook` is a Uniswap v4 hook (`afterInitialize | beforeSwap | afterSwap`, address mined for the permission bits) on our three pools.
+
+| Rule (in `beforeSwap`) | Error |
+|---|---|
+| Only the wired `UniswapV4Adapter` may swap (plus the testnet `PoolSeeder` for rebalances) | `SwapperNotAllowed` |
+| Exact-input only; hookData = `(vault, byAgent)` | `ExactOutputNotAllowed`, `BadHookData` |
+| Pool price within 150 bps of Chainlink before a vault swap | `PriceDeviation` |
+| Input value ≤ $250k | `SwapTooLarge` |
+| One agent swap per vault per 60 s | `AgentCooldown` |
+| TWAP: one observation per block, 64 kept, `consult(key, secondsAgo)` | — |
+
+Wiring, end to end:
+
+| Layer | What it does with the hook |
+|---|---|
+| `BusinessFactory` | `approvedHook` is immutable; new vaults accept pools whose hook is `0` or that hook |
+| `BusinessTreasury` | `setPool` / init refuse any other hook (`BadConfig`); passes `byAgent` to the adapter |
+| `UniswapV4Adapter` | accepts only plain or approved-hook pools; sends `(vault, byAgent)` as hookData; unwraps v4's `WrappedError` so the hook's own error reaches the vault and 0xGov |
+| Deploy | `DeployGuard.s.sol` (mined CREATE2 address, `hook.wire(adapter, seeder)` once), `SeedPools` with `SEED_GUARDED`, `Rebalance` covers guarded pools |
+| `@notslack/blox` | `POOLS` = guarded keys, `PLAIN_POOLS` for V1 vaults; `guardReader` (limits, live deviation, agent ready time); `decodeGuardedSwaps`; hook errors in `decodeRevert`; `readBack` checks adapter + allowed guarded pools (73 checks) |
+| Orchestrator | routes to the guarded pool first, the plain one for V1 vaults; pre-flight returns the hook's reason before anything is signed; **re-simulates a staff swap at approval**, so a pool that drifted since the request is refused with `PriceDeviation` / `BelowOracleFloor` and stays PENDING instead of failing on-chain; `overview.swapGuard` gives limits, each pool's live deviation and `tradable`, and `agentReadyIn` |
+| Indexer | on a COMPLETED `swap` / `agentSwap`, reads the receipt's `GuardedSwap` and stores `amountOut` + `tickAfter` on the request (Slack/MCP can show what the swap actually returned) |
+
+Deployed (Base Sepolia): hook `0x8448…90c0`, factory `0xF2eB…69E5`, adapter `0x1FE9…A96F`. Vaults from `BusinessFactoryV1` keep the V1 adapter and plain pools.
+
+Results: `forge test` 102/102 (17 hook tests, fork tests on the live guarded pools). Gate `p6-live-11` passed 30/30 with both swaps going through guarded pools. With the backend wiring, `p6-live-12` passed **31/31**. The indexer's `amountOut` equalled the vault's USDC gain (998,945 units), `swapGuard` showed the live pools at −18/−18/+12 bps and the agent ready again in 52 s, and the staff ETH swap passed the approval-time re-check.
+
+Findings:
+- **Faucet-thin ETH pools.** The guarded ETH/USDC pool holds ~18 USDC. 0.001 ETH moves it ~1%, past the vault's 50 bps slippage, so the gate's staff swap is 0.0001 ETH. Real depth or a narrower range is needed for the demo.
+- **Drift is constant.** ETH pools drift 20–200 bps from Chainlink within minutes to hours. Run `Rebalance.s.sol` (`REBALANCE_THRESHOLD_BPS=10`) before a gate or demo; P10 needs a cron rebalance.
 
 ---
 
