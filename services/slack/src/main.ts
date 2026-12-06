@@ -95,17 +95,17 @@ function friendly(err: any): string {
 /** 422 → the plain reason; anything else → log and say try again. */
 async function handleNsError(err: any, client: any, channel: string, userId: string) {
   if (err instanceof NsError && err.status === 422) return ephemeral(client, channel, userId, `⚠️ ${friendly(err)}`);
-  console.error("orchestrator error:", err?.message ?? err);
-  return ephemeral(client, channel, userId, "Something went wrong, please try again.");
+  console.error("orchestrator error:", err?.message ?? err, err?.code ?? "");
+  return ephemeral(client, channel, userId, `⚠️ ${failureText(err)}`);
 }
 
 /**
  * Call the backend as this Slack user. If they aren't linked yet, link them by their Slack email once and retry:
  * people who sign up for the portal with the same email just work.
  */
-async function callAs<T>(client: any, act: Actor, action: string, input: object = {}): Promise<T> {
+async function withLink<T>(client: any, act: Actor, run: () => Promise<T>): Promise<T> {
   try {
-    return await ns<T>(action, act, input);
+    return await run();
   } catch (err: any) {
     if (!(err instanceof NsError) || err.code !== "NotAMember") throw err;
     let email: string | undefined;
@@ -119,8 +119,22 @@ async function callAs<T>(client: any, act: Actor, action: string, input: object 
     if (!linkedId) throw err;
     const me = (await nsSlack<{ people: { slackUserId: string | null; roles: string[]; status: string }[] }>("people", { teamId: act.teamId })).people.find((p) => p.slackUserId === act.userId);
     if (me) await applyAccess(client, act.teamId, act.userId, me.roles, me.status === "active");
-    return ns<T>(action, act, input);
+    return run();
   }
+}
+
+async function callAs<T>(client: any, act: Actor, action: string, input: object = {}): Promise<T> {
+  return withLink(client, act, () => ns<T>(action, act, input));
+}
+
+/** What to tell a person when a confirmed action fails: the backend's reason if it gave one, otherwise a short honest line. */
+function failureText(err: any): string {
+  if (err instanceof NsError) {
+    if (err.status === 422 || err.code === "NotAMember" || err.code === "NoBusiness") return friendly(err);
+    if (err.status >= 500) return "The treasury backend hit an error. Nothing was submitted; try again in a moment (the owner can check the backend log).";
+    return `The backend refused the request (${err.code ?? err.status}): ${err.message}`;
+  }
+  return "Could not reach the treasury backend. Nothing was submitted; try again in a moment.";
 }
 
 const approvalsChannel = (teamId: string, fallback: string) => getChannel(teamId, "ns-approvals") ?? fallback;
@@ -593,8 +607,9 @@ async function handleAgentMessage(client: any, act: Actor, channelId: string, th
   let context: OverviewData | undefined;
   try {
     context = await callAs<OverviewData>(client, act, "overview");
-  } catch {
-    /* not linked / not connected: the agent will say so through its tools */
+  } catch (err) {
+    if (err instanceof NsError && (err.code === "NotAMember" || err.code === "NoBusiness")) return ephemeral(client, channelId, act.userId, `⚠️ ${friendly(err)}`);
+    /* anything else: let the agent try, it will report through its tools */
   }
   const result = await runAgent(userText, act, context, `${channelId}:${threadTs ?? "main"}`);
   if (!result.ok) return ephemeral(client, channelId, act.userId, `⚠️ ${result.error}`);
@@ -651,13 +666,13 @@ app.action("ns_agent_confirm", async ({ ack, body, client, context, respond }) =
   if (!takePendingAction(id)) return; // a double click: the first one runs it
   const act: Actor = { kind: "slack", teamId: pending.teamId, userId: pending.userId };
   try {
-    const result = await dispatchTool(pending.tool, act, pending.input, id);
+    const result = await withLink(client, act, () => dispatchTool(pending.tool, act, pending.input, id));
     await postRequestCard(client, act, pending.channelId, result);
     refreshSoon(act.teamId, 3000);
     await respond({ replace_original: true, text: `✅ ${summarize(pending.tool, pending.input)}${result?.next ? `\n_${result.next}_` : ""}` });
   } catch (err: any) {
-    const reason = err instanceof NsError && err.status === 422 ? friendly(err) : "Something went wrong, please try again.";
-    if (!(err instanceof NsError && err.status === 422)) console.error("confirm failed:", err);
+    const reason = failureText(err);
+    if (!(err instanceof NsError && err.status === 422)) console.error("confirm failed:", err?.message ?? err, err?.code ?? "");
     await respond({ replace_original: true, text: `⚠️ ${reason}` });
   }
 });
@@ -682,13 +697,13 @@ app.action("ns_prop_approve", async ({ ack, body, client, respond }) => {
   }
   if (!takeProposal(teamId, id)) return; // a double click: the first one runs it
   try {
-    const result = await dispatchTool(prop.tool, act, prop.input, id);
+    const result = await withLink(client, act, () => dispatchTool(prop.tool, act, prop.input, id));
     await postRequestCard(client, act, prop.channelId, result);
     refreshSoon(teamId, 3000);
     await respond({ replace_original: true, text: "Approved.", blocks: proposalBlocks(prop, { text: `✅ Approved by <@${clicker}> and submitted.${result?.next ? ` ${result.next}` : ""}` }) });
   } catch (err: any) {
-    const reason = err instanceof NsError && err.status === 422 ? friendly(err) : "Something went wrong, please try again.";
-    if (!(err instanceof NsError && err.status === 422)) console.error("proposal approve failed:", err);
+    const reason = failureText(err);
+    if (!(err instanceof NsError && err.status === 422)) console.error("proposal approve failed:", err?.message ?? err, err?.code ?? "");
     await respond({ replace_original: true, text: "Failed.", blocks: proposalBlocks(prop, { text: `⚠️ <@${clicker}> approved, but it could not be submitted: ${reason}` }) });
   }
 });
