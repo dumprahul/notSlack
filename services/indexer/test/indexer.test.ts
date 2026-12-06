@@ -3,7 +3,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { Hex } from "viem";
+import { encodeAbiParameters, encodeEventTopics, type Hex } from "viem";
+import { NOTSLACK, POOLS, TreasuryGuardHookAbi, poolId } from "@notslack/blox";
 import { readInnerOutcomes } from "@bloxchain/sdk";
 import * as db from "@notslack/db";
 import { fromWire } from "@notslack/shared";
@@ -77,4 +78,32 @@ test("an account far behind does not starve a new one (bounded chunks per tick)"
   assert.equal(calls.filter((a) => a === old).length, 20, "old account capped at 20 chunks");
   assert.equal(await db.getCursor(sql, old), head - 100_000n + 20n * 200n);
   assert.equal(await db.getCursor(sql, fresh), head, "new account reached head in the same tick");
+});
+
+test("a COMPLETED guarded swap records what the pool paid out (hook GuardedSwap in the receipt)", async () => {
+  await sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+  await db.migrate(sql);
+  const biz = await db.upsertBusiness(sql, { slug: "swap", ownerWallet: fx.gov, factory: fx.gov, gov: fx.gov, vault: fx.gov });
+  // Replay txId 8 as if it were a swap; the receipt carries the hook's event (and one for another vault, ignored).
+  const r = await db.createRequest(sql, { businessId: biz.id, requestKey: "0x5a", fn: "swap", requester: fx.gov, token: "ETH", amount: 100_000_000_000_000n });
+  await db.setRequestStatus(sql, r.id, "APPROVING", { bloxTxId: 8n });
+  const guarded = (vault: Hex, amountOut: bigint) => ({
+    address: NOTSLACK.TreasuryGuardHook,
+    topics: encodeEventTopics({ abi: TreasuryGuardHookAbi, eventName: "GuardedSwap", args: { vault, poolId: poolId(POOLS.ETH_USDC) } }),
+    data: encodeAbiParameters([{ type: "bool" }, { type: "uint256" }, { type: "uint256" }, { type: "int24" }], [false, 100_000_000_000_000n, amountOut, -202_910]),
+  });
+  const receipts: Hex[] = [];
+  const client = {
+    ...fakeClient,
+    getTransactionReceipt: async ({ hash }: { hash: Hex }) => (receipts.push(hash), { logs: [guarded("0x00000000000000000000000000000000000000c3", 1n), guarded(fx.gov, 271_234n)] }),
+  };
+  const updates = await createIndexer({ sql, client, startBlock: () => first - 450n }).tick();
+
+  const u = updates.find((x) => x.requestId === r.id)!;
+  assert.equal(u.status, "COMPLETED");
+  assert.deepEqual(u.swap, { amountIn: 100_000_000_000_000n, amountOut: 271_234n, tickAfter: -202_910 });
+  assert.equal(receipts.length, 1, "receipt read only for the swap");
+  const row = await db.requestById(sql, r.id);
+  assert.equal(row!.details.amountOut, "271234");
+  assert.equal(row!.details.tickAfter, -202_910);
 });

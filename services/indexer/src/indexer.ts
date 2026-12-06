@@ -6,7 +6,7 @@
 // by the broadcast hash the Relayer recorded before the tx was mined.
 import type { Address, Hex, Log } from "viem";
 import { readInnerOutcomes } from "@bloxchain/sdk";
-import { decodeRevert, type ReadClient } from "@notslack/blox";
+import { decodeGuardedSwaps, decodeRevert, type ReadClient } from "@notslack/blox";
 import * as db from "@notslack/db";
 
 export interface StatusUpdate {
@@ -18,7 +18,11 @@ export interface StatusUpdate {
   txId: bigint;
   txHash: Hex;
   error?: string;
+  /** Swaps through a TreasuryGuardHook pool: what the pool actually paid out (from the hook's GuardedSwap event). */
+  swap?: { amountIn: bigint; amountOut: bigint; tickAfter: number };
 }
+
+const SWAP_FNS = new Set(["swap", "agentSwap"]);
 
 export interface IndexerDeps {
   sql: db.Sql;
@@ -71,11 +75,24 @@ export function createIndexer(deps: IndexerDeps) {
         const updated = await db.setRequestStatus(deps.sql, req.id, o.statusName as StatusUpdate["status"], { bloxTxId: o.txId, error: error ?? null });
         if (!updated) continue;
         const u: StatusUpdate = { requestId: req.id, businessId: business.id, fn: req.fn, status: o.statusName as StatusUpdate["status"], txId: o.txId, txHash, error };
+        if (o.statusName === "COMPLETED" && SWAP_FNS.has(req.fn)) u.swap = await guardedSwapOf(txHash, business.vault as Address | null);
+        if (u.swap) await db.setRequestDetails(deps.sql, req.id, { details: { amountOut: u.swap.amountOut.toString(), tickAfter: u.swap.tickAfter } });
         await db.audit(deps.sql, { businessId: business.id, actor: "indexer", action: `indexer.${o.statusName.toLowerCase()}`, source: "indexer", payload: u });
         updates.push(u);
       }
     }
     return updates;
+  }
+
+  /**
+   * The hook's GuardedSwap event lives in the same tx but is emitted by the hook, not 0xGov, so it isn't in the
+   * account's logs: read the receipt. Plain (V1) pools emit nothing → undefined.
+   */
+  async function guardedSwapOf(txHash: Hex, vault: Address | null) {
+    if (!deps.client.getTransactionReceipt) return undefined;
+    const receipt = await deps.client.getTransactionReceipt({ hash: txHash });
+    const [s] = decodeGuardedSwaps(receipt.logs as Log[], vault ? { vault } : {});
+    return s ? { amountIn: s.amountIn, amountOut: s.amountOut, tickAfter: s.tickAfter } : undefined;
   }
 
   /** One pass over every business (at most `maxChunksPerTick` chunks each). Returns the status changes it made. */
