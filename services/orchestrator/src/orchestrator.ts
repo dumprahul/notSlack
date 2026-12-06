@@ -71,6 +71,9 @@ export interface Accepted {
 const OWNER_FNS = ["setTokenPolicy", "setRecipient", "setAutoPay", "setPool", "setSwapParams", "unpause"] as const;
 export type OwnerFn = (typeof OWNER_FNS)[number];
 
+/** Attempts worth showing in the activity feed when refused. */
+const REFUSAL_LOGGED = new Set(["requestPayment", "autoPay", "swap", "approve", "reject", "veto", "pause"]);
+
 export function createOrchestrator(deps: OrchestratorDeps) {
   const { sql, client } = deps;
 
@@ -481,7 +484,24 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     };
   }
 
-  return { resolve, requestPayment, autoPay, swap, approve, reject, veto, pause, ownerRequest, trackOwnerTx, releaseTx, ownerCancelTx, timeLockChange, timeLockSubmit, overview };
+  /**
+   * A refused attempt (over a cap, unknown supplier, missing role …) never reaches the chain or the request table;
+   * record it in the business's activity so the portal shows what an agent or teammate tried and why it was refused.
+   */
+  async function noteRefusal(actor: Actor, action: string, input: Record<string, unknown>, code: string, reason: string) {
+    if (!REFUSAL_LOGGED.has(action)) return;
+    let ctx: Ctx;
+    try {
+      ctx = await resolve(actor);
+    } catch {
+      return; // not a member of any treasury: nothing to attach it to
+    }
+    const pick = (k: string) => (typeof input[k] === "string" || typeof input[k] === "number" ? String(input[k]) : undefined);
+    const tried = Object.fromEntries(["to", "token", "amount", "invoice", "tokenIn", "tokenOut", "amountIn", "requestId"].flatMap((k) => (pick(k) ? [[k, pick(k)]] : [])));
+    await db.audit(sql, { businessId: ctx.business.id, actor: ctx.principal?.name ?? "owner", action: `refused.${action}`, source: "orchestrator", payload: { code, reason, by: ctx.principal?.kind ?? "owner", ...tried } });
+  }
+
+  return { resolve, requestPayment, autoPay, swap, approve, reject, veto, pause, ownerRequest, trackOwnerTx, releaseTx, ownerCancelTx, timeLockChange, timeLockSubmit, overview, noteRefusal };
 }
 export type Orchestrator = ReturnType<typeof createOrchestrator>;
 

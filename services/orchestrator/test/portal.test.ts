@@ -55,3 +55,11 @@ test("policy units round-trip", () => {
   const back = policyToUnits("ETH", policyFromUnits("ETH", eth));
   assert.deepEqual(back, eth);
 });
+
+test("recovery: a member's email or any 0x address; broadcaster: notslack or dedicated", () => {
+  assert.deepEqual(checkConfig({ ...good, recovery: "priya@x.co", broadcaster: "dedicated" }), []);
+  assert.deepEqual(checkConfig({ ...good, recovery: "0x00000000000000000000000000000000000000b2" }), []);
+  assert.match(checkConfig({ ...good, recovery: "stranger@x.co" }).join(), /recovery/);
+  assert.match(checkConfig({ ...good, recovery: "0x1234" }).join(), /recovery/);
+  assert.match(checkConfig({ ...good, broadcaster: "mine" as never }).join(), /broadcaster/);
+});

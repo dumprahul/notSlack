@@ -11,16 +11,18 @@
 //
 // Team members and agents get app-owned Privy server wallets, signed for by the Signer service.
 import { randomBytes } from "node:crypto";
-import { createWalletClient, erc20Abi, getAddress, http, parseEther, parseUnits, type Address, type Hex, type LocalAccount } from "viem";
+import { createWalletClient, erc20Abi, formatEther, getAddress, http, parseEther, parseUnits, type Address, type Hex, type LocalAccount } from "viem";
 import { createViemAccount } from "@privy-io/node/viem";
 import {
   CHAIN,
   DECIMALS,
   NOTSLACK,
+  BLOX,
   OpenUSDAbi,
   POOLS,
   TOKENS,
   formatTimeLock,
+  labelTx,
   onboardBusiness,
   predictGov,
   type BusinessSetup,
@@ -58,6 +60,12 @@ export interface PortalDeps {
   broadcaster: Wallet;
   /** Testnet: pays gas for new wallets and mints test OpenUSD. */
   funder?: Wallet;
+  /**
+   * The app's session signer: a Privy key quorum the owner adds to their embedded wallet once (useSigners in the
+   * browser). The backend then signs owner transactions with this P-256 key. Without it we fall back to the user's
+   * JWT, which Privy refused for client-created embedded wallets ("Invalid JWT token provided").
+   */
+  ownerSigner?: { quorumId: string; privateKey: string };
 }
 
 // ------------------------------------------------------------ the wizard's config (main/app/lib/treasury-data.ts)
@@ -88,8 +96,13 @@ export interface PortalConfig {
   maxAgentSwapsPerDay: number;
   members: PortalMember[];
   agents: PortalAgent[];
-  /** Email of the member who holds recovery (default: the first guardian). */
+  /** Recovery: a member's email or any 0x address (default: the first guardian). Must differ from owner and broadcaster. */
   recovery?: string;
+  /**
+   * Who submits this business's signed actions (the Bloxchain broadcaster): the shared notSlack relayer, or a
+   * dedicated Privy server wallet created for this business (its own address; the backend submits with it).
+   */
+  broadcaster?: "notslack" | "dedicated";
 }
 
 const POOL_BY_PAIR: Record<string, keyof typeof POOLS> = { "ETH / USDC": "ETH_USDC", "ETH / OpenUSD": "ETH_OpenUSD", "USDC / OpenUSD": "USDC_OpenUSD" };
@@ -110,6 +123,8 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const STAFF_ROLES = new Set(["REQUESTER", "FAST_APPROVER", "VETOER", "GUARDIAN"]);
 
 /** Checks the wizard's config the way the chain will, before anything is minted. Pure. */
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
+
 export function checkConfig(c: PortalConfig): string[] {
   const errs: string[] = [];
   if (!c.name?.trim()) errs.push("business name is empty");
@@ -139,6 +154,9 @@ export function checkConfig(c: PortalConfig): string[] {
   if (!has("GUARDIAN") && !(c.agents ?? []).some((a) => a.type === "watchdog")) errs.push("add at least one guardian (a person or the Risk Agent)");
   if ((c.members ?? []).filter((m) => m.roles.includes("FAST_APPROVER")).length > 5) errs.push("at most 5 approvers");
   if ((c.members ?? []).filter((m) => m.roles.includes("GUARDIAN")).length + (c.agents ?? []).filter((a) => a.type === "watchdog").length > 3) errs.push("at most 3 guardians");
+  if (c.recovery && !ADDR.test(c.recovery) && !(c.members ?? []).some((m) => m.email?.toLowerCase() === c.recovery!.toLowerCase()))
+    errs.push("recovery: pick a team member's email or paste a full 0x address");
+  if (c.broadcaster && !["notslack", "dedicated"].includes(c.broadcaster)) errs.push("broadcaster: notslack or dedicated");
   if (!(c.maxSlippageBps >= 0 && c.maxSlippageBps <= 1000)) errs.push("max slippage must be 0-1000 bps");
   if (!(c.maxAgentSwapsPerDay >= 0 && c.maxAgentSwapsPerDay <= 255)) errs.push("agent swaps per day must be 0-255");
   return errs;
@@ -170,17 +188,44 @@ export function createPortal(deps: PortalDeps) {
 
   const asPrivy = (u: PortalUser, businessId: string): Actor => ({ kind: "privy", businessId, userId: u.userId, email: u.email });
 
-  /** The owner's embedded wallet as a viem account: signing happens in Privy, authorised by the user's JWT. */
+  /** The owner's embedded wallet as a viem account: signing happens in Privy, authorised by our session signer. */
   function ownerAccount(u: PortalUser): LocalAccount {
-    if (!u.wallet || !u.jwt) throw new Rejected("NoWallet", "sign in again: your wallet session is missing");
-    return createViemAccount(deps.privy.privy, { walletId: u.wallet.id, address: u.wallet.address, authorizationContext: { user_jwts: [u.jwt] } }) as unknown as LocalAccount;
+    if (!u.wallet) throw new Rejected("NoWallet", "your Privy wallet isn't ready yet: reload and try again");
+    const authorizationContext = deps.ownerSigner
+      ? { authorization_private_keys: [deps.ownerSigner.privateKey] }
+      : u.jwt
+        ? { user_jwts: [u.jwt] }
+        : (() => { throw new Rejected("NoWallet", "sign in again: your wallet session is missing"); })();
+    return createViemAccount(deps.privy.privy, { walletId: u.wallet.id, address: u.wallet.address, authorizationContext }) as unknown as LocalAccount;
   }
+
+  /** True when the owner's embedded wallet lists our session signer (the owner approved it in the browser). */
+  async function hasOwnerSigner(u: PortalUser) {
+    if (!deps.ownerSigner || !u.wallet) return false;
+    const w = await deps.privy.privy.wallets().get(u.wallet.id);
+    return (w.additional_signers ?? []).some((s) => s.signer_id === deps.ownerSigner!.quorumId);
+  }
+  /** Owner signing needs the session signer on the wallet; the portal adds it (one Privy prompt) when told so. */
+  async function requireOwnerSigner(u: PortalUser) {
+    if (!deps.ownerSigner) return;
+    if (!(await hasOwnerSigner(u)))
+      throw new Rejected("SignerNeeded", "approve notSlack as a signer on your wallet first");
+  }
+
   const walletOf = (account: LocalAccount) => createWalletClient({ account, chain: CHAIN, transport }) as unknown as Wallet;
 
-  async function fund(to: Address, eth: string) {
+  /** Gas from the funder. With a business, the send goes on its Transactions tab (the chain scan can't see it). */
+  async function fund(to: Address, eth: string, businessId?: string, label?: string) {
     if (!deps.funder) return;
     if ((await client.getBalance({ address: to })) >= parseEther(eth) / 2n) return;
-    await client.waitForTransactionReceipt({ hash: await deps.funder.sendTransaction({ to, value: parseEther(eth) }) });
+    const hash = await deps.funder.sendTransaction({ to, value: parseEther(eth) });
+    const r = await client.waitForTransactionReceipt({ hash });
+    if (businessId)
+      await db.recordChainTx(sql, {
+        businessId, hash, block: r.blockNumber, from: deps.funder.account.address, to, value: parseEther(eth),
+        tag: "gas.fund", label: label ?? `Gas: ${eth} ETH to ${to.slice(0, 6)}…${to.slice(-4)}`,
+        status: r.status === "success" ? "success" : "reverted", gasUsed: BigInt(r.gasUsed), feeWei: BigInt(r.gasUsed) * BigInt(r.effectiveGasPrice), source: "orchestrator",
+      });
   }
 
   async function ownedBusiness(u: PortalUser, businessId: string) {
@@ -192,9 +237,14 @@ export function createPortal(deps: PortalDeps) {
   // ---------------------------------------------------------- session
   async function session(u: PortalUser) {
     const memberships = await db.businessesForPrivyUser(sql, u.userId, u.email);
+    if (u.email) await sql`UPDATE business SET owner_email = ${u.email.toLowerCase()} WHERE owner_privy_user_id = ${u.userId} AND owner_email IS DISTINCT FROM ${u.email.toLowerCase()}`;
     for (const m of memberships) if (m.principal) await db.linkMemberPrivy(sql, m.principal.id, u.userId);
     return {
       user: { id: u.userId, email: u.email ?? null, wallet: u.wallet?.address ?? null },
+      /** The shared notSlack relayer (the default broadcaster). */
+      relayer: deps.broadcaster.account.address,
+      // the portal adds this signer to the owner's wallet before any owner signing
+      ownerSigner: deps.ownerSigner ? { id: deps.ownerSigner.quorumId, ready: await hasOwnerSigner(u).catch(() => false) } : null,
       businesses: memberships.map((m) => ({
         id: m.business.id,
         slug: m.business.slug,
@@ -205,6 +255,7 @@ export function createPortal(deps: PortalDeps) {
         gov: m.business.gov_account,
         vault: m.business.vault,
         onboarding: m.business.onboarding?.status ?? (m.business.vault ? "done" : "draft"),
+        broadcaster: m.business.broadcaster_address ?? (m.business.gov_account ? deps.broadcaster.account.address.toLowerCase() : null),
       })),
     };
   }
@@ -212,12 +263,16 @@ export function createPortal(deps: PortalDeps) {
   // ---------------------------------------------------------- onboarding
   /** Starts (or resumes) onboarding for the signed-in owner. Returns at once; poll onboardStatus. */
   async function onboard(u: PortalUser, c: PortalConfig, opts: { update?: string } = {}) {
-    if (!u.wallet || !u.jwt) throw new Rejected("NoWallet", "your Privy wallet isn't ready yet: reload and try again");
+    if (!u.wallet) throw new Rejected("NoWallet", "your Privy wallet isn't ready yet: reload and try again");
+    await requireOwnerSigner(u);
     const errs = checkConfig(c);
     if (errs.length) throw new Rejected("BadConfig", errs.join("; "));
+    const mine = opts.update ? undefined : await db.ownedBusinessBySlug(sql, c.slug, u.userId);
     const b = opts.update
       ? await ownedBusiness(u, opts.update)
-      : await db.createPortalBusiness(sql, { slug: c.slug, name: c.name.trim(), ownerWallet: u.wallet.address, ownerPrivyUserId: u.userId, factory: NOTSLACK.BusinessFactory });
+      : mine && mine.onboarding?.status !== "done"
+        ? mine // resume: onboardBusiness skips what's already on chain
+        : await db.createPortalBusiness(sql, { slug: c.slug, name: c.name.trim(), ownerWallet: u.wallet.address, ownerPrivyUserId: u.userId, ownerEmail: u.email, factory: NOTSLACK.BusinessFactory });
     if (!b) throw new Rejected("SlugTaken", `"${c.slug}" is taken`);
     if (b.owner_wallet.toLowerCase() !== u.wallet.address.toLowerCase()) throw new Rejected("WrongWallet", "this business was started with another wallet");
     if (b.vault && b.onboarding?.status === "done" && !opts.update) throw new Rejected("AlreadyLive", "this business is already live");
@@ -263,10 +318,26 @@ export function createPortal(deps: PortalDeps) {
     const workers = agents.filter((a) => a.type === "worker");
     const watchdogs = agents.filter((a) => a.type === "watchdog");
     const guardians = [...addr((m) => m.roles.includes("GUARDIAN")), ...watchdogs.map((a) => a.w.address)];
-    const recovery = members.find((m) => m.email === c.recovery?.toLowerCase())?.w.address ?? guardians[0]!;
+    // broadcaster: once the account is minted it stays as it was; before that, the owner's choice
+    const st = state as typeof state & { broadcaster?: W };
+    if (!st.broadcaster && !b.gov_account && c.broadcaster === "dedicated") {
+      const w = await deps.privy.createWallet(`notslack ${c.slug} broadcaster`.slice(0, 60));
+      st.broadcaster = { ref: w.ref, address: w.address };
+      await persist();
+      await line(`  broadcaster → ${w.address} (dedicated)`);
+    }
+    if (st.broadcaster) await db.setBusinessBroadcaster(sql, b.id, st.broadcaster.ref, st.broadcaster.address);
+    const broadcaster: Wallet = st.broadcaster ? walletOf(await deps.privy.account(st.broadcaster.ref)) : deps.broadcaster;
+
+    const recovery = c.recovery && ADDR.test(c.recovery)
+      ? getAddress(c.recovery)
+      : (members.find((m) => m.email === c.recovery?.toLowerCase())?.w.address ?? guardians[0]!);
+    const same = (x: Address, y: Address) => x.toLowerCase() === y.toLowerCase();
+    if (same(recovery, owner)) throw new Error("recovery can't be the owner's wallet: pick someone else");
+    if (same(recovery, broadcaster.account.address)) throw new Error("recovery can't be the broadcaster");
     const org: Org = {
       owner,
-      broadcasters: [deps.broadcaster.account.address],
+      broadcasters: [broadcaster.account.address],
       recovery,
       requesters: addr((m) => m.roles.includes("REQUESTER")),
       fastApprovers: addr((m) => m.roles.includes("FAST_APPROVER")),
@@ -277,8 +348,10 @@ export function createPortal(deps: PortalDeps) {
 
     // 2. gas: the owner mints the account; requesters send their own request txs
     await line("step 2 · gas for the owner and requesters", { step: 2 });
-    await fund(owner, "0.003");
-    for (const a of org.requesters) await fund(a, "0.001");
+    const who = (a: Address) => members.find((m) => same(m.w.address, a))?.name ?? `${a.slice(0, 6)}…${a.slice(-4)}`;
+    await fund(owner, "0.003", b.id, "Gas: 0.003 ETH to the owner (to mint the account)");
+    for (const a of org.requesters) await fund(a, "0.001", b.id, `Gas: 0.001 ETH to ${who(a)} (requester)`);
+    if (st.broadcaster) await fund(st.broadcaster.address, "0.01", b.id, "Gas: 0.01 ETH to the business's broadcaster"); // it pays every submit
 
     // 3-9. mint, guard + role batches, createBusiness, read back (resumable)
     if (state.index === undefined) {
@@ -295,7 +368,7 @@ export function createPortal(deps: PortalDeps) {
       client,
       ownerWallet: walletOf(account),
       ownerSigner: { address: owner, signDigest: (hash: Hex) => account.sign!({ hash }) },
-      broadcaster: deps.broadcaster,
+      broadcaster,
       org,
       slug: c.slug,
       index: BigInt(state.index),
@@ -366,9 +439,51 @@ export function createPortal(deps: PortalDeps) {
     };
   }
 
+  /**
+   * The activity feed: what people and agents did, in words. Internal plumbing (signer / relayer steps) is left out;
+   * refused attempts are in, so the owner sees what an agent tried and why it was stopped.
+   */
   async function activity(u: PortalUser, businessId: string) {
     const ctx = await o.resolve(asPrivy(u, businessId));
-    return (await db.auditTrail(sql, ctx.business.id, 100)).map((e) => ({ at: (e.at as Date).toISOString(), actor: e.actor as string, action: e.action as string, source: e.source as string }));
+    const out: { at: string; actor: string; action: string; source: string; text: string; tone: "ok" | "refused" | "pending" | "info"; requestId?: string }[] = [];
+    for (const e of await db.auditTrail(sql, ctx.business.id, 300)) {
+      const d = describeAudit(e.action as string, (e.payload ?? {}) as Record<string, any>, e.actor as string);
+      if (!d) continue;
+      out.push({ at: (e.at as Date).toISOString(), actor: e.actor as string, action: e.action as string, source: e.source as string, ...d });
+      if (out.length >= 100) break;
+    }
+    return out;
+  }
+
+  /** The Transactions tab: every on-chain tx of the business, tagged, newest first (the Indexer's ledger). */
+  async function transactions(u: PortalUser, businessId: string) {
+    const ctx = await o.resolve(asPrivy(u, businessId));
+    const book: Record<string, string> = { ...(await db.addressBook(sql, ctx.business.id)) };
+    book[deps.broadcaster.account.address.toLowerCase()] ??= "notSlack relayer";
+    if (deps.funder) book[deps.funder.account.address.toLowerCase()] ??= "notSlack funder";
+    book[ctx.gov.toLowerCase()] = "Bloxchain account";
+    book[ctx.vault.toLowerCase()] = "Treasury";
+    book[BLOX.basicFactory.toLowerCase()] = "Bloxchain factory";
+    book[TOKENS.USDC.toLowerCase()] = "USDC token";
+    book[TOKENS.OpenUSD.toLowerCase()] = "OpenUSD token";
+    const name = (a: string | null) => (a ? (book[a.toLowerCase()] ?? null) : null);
+    return (await db.chainTxs(sql, ctx.business.id, 500)).map((t) => ({
+      hash: t.hash,
+      block: t.block === null ? null : t.block.toString(),
+      at: t.at ? t.at.toISOString() : t.created_at.toISOString(),
+      from: t.from_address,
+      fromName: name(t.from_address),
+      to: t.to_address,
+      toName: name(t.to_address),
+      value: formatEther(t.value),
+      tag: t.tag,
+      label: t.label,
+      status: t.status,
+      gasUsed: t.gas_used === null ? null : t.gas_used.toString(),
+      feeEth: t.fee_wei === null ? null : formatEther(t.fee_wei),
+      requestId: t.request_id,
+      details: t.details,
+    }));
   }
 
   /** The vault's current per-token policies in whole units (Settings shows and edits these). */
@@ -382,11 +497,23 @@ export function createPortal(deps: PortalDeps) {
   }
 
   // ---------------------------------------------------------- owner actions, signed by the owner's embedded wallet
-  async function ownerSend(u: PortalUser, tx: UnsignedTx) {
+  /**
+   * Sign and send with the owner's wallet, and put it on the Transactions tab right away (a reverted tx emits no
+   * logs, so the chain scan would never see it). The Indexer fills in the request link and fee details later.
+   */
+  async function ownerSend(u: PortalUser, b: db.Business, tx: UnsignedTx, requestId?: string) {
+    await requireOwnerSigner(u);
     const account = ownerAccount(u);
-    await fund(account.address, "0.002");
+    await fund(account.address, "0.002", b.id, "Gas: 0.002 ETH to the owner");
     const hash = await walletOf(account).sendTransaction({ to: tx.to, data: tx.data, value: tx.value, gas: tx.gas } as any);
     const r = await client.waitForTransactionReceipt({ hash });
+    const req = requestId ? await db.requestById(sql, requestId) : undefined;
+    const l = labelTx({ from: account.address, to: tx.to, input: tx.data, value: tx.value }, { gov: b.gov_account as Address, vault: b.vault as Address | null, names: await db.addressBook(sql, b.id), fnHint: req?.fn });
+    await db.recordChainTx(sql, {
+      businessId: b.id, hash, block: r.blockNumber, from: account.address, to: tx.to, value: tx.value, tag: l.tag, label: l.label,
+      status: r.status === "success" ? "success" : "reverted", gasUsed: BigInt(r.gasUsed), feeWei: BigInt(r.gasUsed) * BigInt(r.effectiveGasPrice),
+      requestId: requestId ?? null, details: { ...(l.inner ? { fn: l.inner.fn, args: l.inner.args } : {}), ...(l.txId ? { txId: l.txId } : {}) }, source: "orchestrator",
+    });
     if (r.status !== "success") throw new Rejected("TxReverted", `transaction ${hash} reverted`);
     return hash;
   }
@@ -403,14 +530,14 @@ export function createPortal(deps: PortalDeps) {
             ? await o.ownerRequest(actor, "setSwapParams", [i.maxSlippageBps, i.maxAgentSwapsPerDay] as any, i.reason)
             : await o.ownerRequest(actor, "unpause", [] as any, i.reason);
     if (i.op === "setRecipient" && i.name) await db.setRequestDetails(sql, made.request.id, { details: { supplierName: i.name, supplierAddress: getAddress(i.address), allow: i.ok } });
-    const hash = await ownerSend(u, made.tx);
+    const hash = await ownerSend(u, b, made.tx, made.request.id);
     const row = await o.trackOwnerTx(actor, made.request.id, hash);
     return { request: describe(row), hash, next: `pending: the team can veto until ${row.release_at?.toISOString()}, then you apply it` };
   }
 
   async function ownerRelease(u: PortalUser, businessId: string, requestId: string) {
     const b = await ownedBusiness(u, businessId);
-    const hash = await ownerSend(u, await o.releaseTx(asPrivy(u, b.id), requestId));
+    const hash = await ownerSend(u, b, await o.releaseTx(asPrivy(u, b.id), requestId), requestId);
     // A released supplier allow-list change: the name the owner gave it goes into the supplier table.
     const req = await db.requestById(sql, requestId);
     const d = (req?.details ?? {}) as { supplierName?: string; supplierAddress?: string; allow?: boolean };
@@ -420,7 +547,7 @@ export function createPortal(deps: PortalDeps) {
 
   async function ownerCancel(u: PortalUser, businessId: string, requestId: string) {
     const b = await ownedBusiness(u, businessId);
-    const hash = await ownerSend(u, await o.ownerCancelTx(asPrivy(u, b.id), requestId));
+    const hash = await ownerSend(u, b, await o.ownerCancelTx(asPrivy(u, b.id), requestId), requestId);
     return { hash, next: "cancelled" };
   }
 
@@ -475,11 +602,58 @@ export function createPortal(deps: PortalDeps) {
     const ousd = await client.readContract({ address: TOKENS.OpenUSD, abi: erc20Abi, functionName: "balanceOf", args: [vault] });
     if (ousd < 2_000_000_000n)
       await client.waitForTransactionReceipt({ hash: await deps.funder.writeContract({ address: TOKENS.OpenUSD, abi: OpenUSDAbi, functionName: "mint", args: [vault, 1_000_000_000n] } as any) });
-    await fund(vault, "0.004");
+    await fund(vault, "0.004", b.id, "Test ETH: 0.004 to the treasury");
     await db.audit(sql, { businessId: b.id, actor: "owner", action: "vault.faucet", source: "portal", payload: { openUSD: "1000", eth: "0.004" } });
     return { ok: true, next: "added 1,000 test OpenUSD and 0.004 ETH to the vault" };
   }
 
-  return { session, onboard: (u: PortalUser, c: PortalConfig) => onboard(u, c), updateTeam, revoke, rotateAgentKey, onboardStatus, requests, team, activity, policies, ownerChange, ownerRelease, ownerCancel, ownerTimeLock, faucet, asPrivy };
+  return { session, onboard: (u: PortalUser, c: PortalConfig) => onboard(u, c), updateTeam, revoke, rotateAgentKey, onboardStatus, requests, team, activity, transactions, policies, ownerChange, ownerRelease, ownerCancel, ownerTimeLock, faucet, asPrivy };
 }
 export type Portal = ReturnType<typeof createPortal>;
+
+// ---------------------------------------------------------------- activity feed wording
+const FN_WORDS: Record<string, string> = {
+  pay: "payment", payLarge: "large payment", agentPay: "agent payment", agentAutoPay: "auto-pay", swap: "swap", agentSwap: "agent swap",
+  setRecipient: "supplier change", setTokenPolicy: "limit change", setSwapParams: "swap settings", unpause: "unpause", pause: "pause",
+};
+const DEC: Record<string, number> = { USDC: 6, OpenUSD: 6, ETH: 18 };
+function shown(token: string | undefined, raw: unknown) {
+  if (raw === undefined || raw === null) return "";
+  const n = Number(raw) / 10 ** (DEC[token ?? ""] ?? 0);
+  return `${n.toLocaleString("en-US", { maximumFractionDigits: 6 })} ${token ?? ""}`.trim();
+}
+const fnWord = (fn?: string) => (fn ? FN_WORDS[fn] ?? fn : "request");
+
+/** One line for the portal's activity feed, or undefined to hide plumbing. */
+export function describeAudit(action: string, p: Record<string, any>, actor: string): { text: string; tone: "ok" | "refused" | "pending" | "info"; requestId?: string } | undefined {
+  const rid = typeof p.requestId === "string" ? p.requestId : undefined;
+  if (action.startsWith("refused.")) {
+    const what = action.slice(8);
+    const tried =
+      what === "swap" ? `swap ${p.amountIn ?? ""} ${p.tokenIn ?? ""} → ${p.tokenOut ?? ""}` :
+      what === "autoPay" ? `auto-pay ${p.amount ?? ""} ${p.token ?? ""} to ${p.to ?? "?"}${p.invoice ? ` (${p.invoice})` : ""}` :
+      what === "requestPayment" ? `pay ${p.amount ?? ""} ${p.token ?? ""} to ${p.to ?? "?"}` :
+      what;
+    return { text: `${actor} tried to ${tried.replace(/\s+/g, " ").trim()}: refused, ${p.code}: ${p.reason}`, tone: "refused" };
+  }
+  if (action.endsWith(".requested")) {
+    const amt = p.fn === "swap" || p.fn === "agentSwap" ? `${shown(p.token, p.amount)} → ${p.tokenOut ?? "?"}` : `${shown(p.token, p.amount)}${p.details?.supplierName ? ` to ${p.details.supplierName}` : ""}`;
+    return { text: `${actor} requested ${fnWord(p.fn)}${amt.trim() ? `: ${amt}` : ""}${p.reason ? ` (${p.reason})` : ""}`, tone: "pending", requestId: rid };
+  }
+  switch (action) {
+    case "indexer.completed": return { text: `${fnWord(p.fn)} completed on-chain`, tone: "ok", requestId: rid };
+    case "indexer.cancelled": return { text: `${fnWord(p.fn)} cancelled on-chain`, tone: "info", requestId: rid };
+    case "indexer.failed": return { text: `${fnWord(p.fn)} failed on-chain${p.error ? `: ${p.error}` : ""}`, tone: "refused", requestId: rid };
+    case "approve.clicked": return { text: `${actor} approved`, tone: "ok", requestId: rid };
+    case "reject.clicked": return { text: `${actor} rejected${p.reason ? `: ${p.reason}` : ""}`, tone: "info", requestId: rid };
+    case "veto.clicked": return { text: `${actor} vetoed${p.reason ? `: ${p.reason}` : ""}`, tone: "info", requestId: rid };
+    case "pause.clicked": return { text: `${actor} paused the treasury${p.reason ? `: ${p.reason}` : ""}`, tone: "refused" };
+    case "business.onboarded": return { text: p.ok ? `Treasury set up and verified (${p.checks} checks)` : `Setup read-back had problems (${p.checks} checks)`, tone: p.ok ? "ok" : "refused" };
+    case "vault.faucet": return { text: `Test tokens added to the treasury (${p.openUSD ?? "?"} OpenUSD, ${p.eth ?? "?"} ETH)`, tone: "info" };
+    case "agent.key.rotated": return { text: `New API key issued for ${p.name}`, tone: "info" };
+    case "relayer.drip": return { text: `Gas top-up for ${p.to ? `${String(p.to).slice(0, 6)}…` : "a teammate"} (${p.eth} ETH)`, tone: "info" };
+  }
+  if (action.startsWith("owner.request.")) return { text: `Owner signed a ${fnWord(action.slice(14))} request (24h veto window)`, tone: "pending", requestId: rid };
+  if (action.startsWith("team.") || action.startsWith("member.") || action.startsWith("agent.")) return { text: `${actor}: ${action}`, tone: "info" };
+  return undefined;
+}

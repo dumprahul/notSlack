@@ -45,7 +45,8 @@ const PortalConfigSchema = z.object({
   maxAgentSwapsPerDay: z.number().int(),
   members: z.array(z.object({ name: str, email: z.string().max(200), roles: z.array(z.string()).max(6) })).max(30),
   agents: z.array(z.object({ name: str, type: z.enum(["worker", "watchdog"]), canRequest: z.boolean().optional(), canAutoPay: z.boolean().optional(), canSwap: z.boolean().optional() })).max(10),
-  recovery: z.string().optional(),
+  recovery: z.string().max(200).optional(),
+  broadcaster: z.enum(["notslack", "dedicated"]).optional(),
 });
 const PORTAL = {
   session: z.object({}),
@@ -54,6 +55,7 @@ const PORTAL = {
   requests: z.object({ businessId: bid }),
   team: z.object({ businessId: bid }),
   activity: z.object({ businessId: bid }),
+  transactions: z.object({ businessId: bid }),
   policies: z.object({ businessId: bid }),
   ownerChange: z.object({
     businessId: bid,
@@ -82,6 +84,7 @@ function runPortal(p: Portal, action: PortalAction, u: PortalUser, i: any) {
     case "requests": return p.requests(u, i.businessId);
     case "team": return p.team(u, i.businessId);
     case "activity": return p.activity(u, i.businessId);
+    case "transactions": return p.transactions(u, i.businessId);
     case "policies": return p.policies(u, i.businessId);
     case "ownerChange": return p.ownerChange(u, i.businessId, i.change);
     case "ownerRelease": return p.ownerRelease(u, i.businessId, i.requestId);
@@ -204,7 +207,14 @@ export function createOrchestratorServer(o: Orchestrator, secret: string, portal
     try {
       return send(200, await run(o, action, actor, parsed.data));
     } catch (e) {
-      if (e instanceof Rejected) return send(422, { error: e.code, reason: e.message });
+      if (e instanceof Rejected) {
+        try {
+          await o.noteRefusal?.(actor, action, parsed.data as Record<string, unknown>, e.code, e.message);
+        } catch {
+          // logging a refusal never changes the answer
+        }
+        return send(422, { error: e.code, reason: e.message });
+      }
       console.error(`orchestrator ${action} failed:`, (e as Error).message);
       return send(500, { error: "internal" });
     }

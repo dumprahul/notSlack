@@ -28,6 +28,10 @@ const portal =
         privy: new PrivyBackend(privyConfig),
         broadcaster: wallet(process.env.RELAYER_KEY),
         funder: process.env.FUNDER_PK ? wallet(process.env.FUNDER_PK) : undefined, // testnet only
+        ownerSigner:
+          process.env.PORTAL_SIGNER_ID && process.env.PORTAL_SIGNER_KEY
+            ? { quorumId: process.env.PORTAL_SIGNER_ID, privateKey: process.env.PORTAL_SIGNER_KEY }
+            : undefined,
       })
     : undefined;
 
