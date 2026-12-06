@@ -1,0 +1,171 @@
+{
+  "transactions": [
+    {
+      "hash": null,
+      "transactionType": "CALL",
+      "contractName": null,
+      "contractAddress": "0xddeceb3220912d2cb1caf8b5edc96b028b41aa55",
+      "function": "mint(uint256)",
+      "functionAbi": "function mint(uint256 amount)",
+      "arguments": [
+        "1000000000000"
+      ],
+      "transaction": {
+        "from": "0x0612d26676869afcf8bcfdcc55bd62a307fbf4b5",
+        "to": "0xddeceb3220912d2cb1caf8b5edc96b028b41aa55",
+        "gas": "0xc00f",
+        "value": "0x0",
+        "input": "0xa0712d68000000000000000000000000000000000000000000000000000000e8d4a51000",
+        "nonce": "0xad",
+        "chainId": "0x14a34"
+      },
+      "additionalContracts": [],
+      "isFixedGasLimit": false
+    },
+    {
+      "hash": null,
+      "transactionType": "CALL",
+      "contractName": null,
+      "contractAddress": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+      "function": "approve(address,uint256)",
+      "functionAbi": "function approve(address spender, uint256 amount) returns (bool)",
+      "arguments": [
+        "0x83Faf97dc94733AaF9446bB01b01E2fdcc941c13",
+        "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+      ],
+      "transaction": {
+        "from": "0x0612d26676869afcf8bcfdcc55bd62a307fbf4b5",
+        "to": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        "gas": "0xd0b8",
+        "value": "0x0",
+        "input": "0x095ea7b300000000000000000000000083faf97dc94733aaf9446bb01b01e2fdcc941c13ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "nonce": "0xae",
+        "chainId": "0x14a34"
+      },
+      "additionalContracts": [],
+      "isFixedGasLimit": false
+    },
+    {
+      "hash": null,
+      "transactionType": "CALL",
+      "contractName": null,
+      "contractAddress": "0xddeceb3220912d2cb1caf8b5edc96b028b41aa55",
+      "function": "approve(address,uint256)",
+      "functionAbi": "function approve(address spender, uint256 amount) returns (bool)",
+      "arguments": [
+        "0x83Faf97dc94733AaF9446bB01b01E2fdcc941c13",
+        "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+      ],
+      "transaction": {
+        "from": "0x0612d26676869afcf8bcfdcc55bd62a307fbf4b5",
+        "to": "0xddeceb3220912d2cb1caf8b5edc96b028b41aa55",
+        "gas": "0x98fb",
+        "value": "0x0",
+        "input": "0x095ea7b300000000000000000000000083faf97dc94733aaf9446bb01b01e2fdcc941c13ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "nonce": "0xaf",
+        "chainId": "0x14a34"
+      },
+      "additionalContracts": [],
+      "isFixedGasLimit": false
+    },
+    {
+      "hash": null,
+      "transactionType": "CALL",
+      "contractName": null,
+      "contractAddress": "0x83faf97dc94733aaf9446bb01b01e2fdcc941c13",
+      "function": "rebalance((address,address,uint24,int24,address),uint256)",
+      "functionAbi": "function rebalance(tuple(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) key, uint256 maxAmountIn) payable returns (uint256 spent)",
+      "arguments": [
+        "(0x0000000000000000000000000000000000000000, 0x036CbD53842c5426634e7929541eC2318f3dCF7e, 500, 15, 0x0000000000000000000000000000000000000000)",
+        "20000000"
+      ],
+      "transaction": {
+        "from": "0x0612d26676869afcf8bcfdcc55bd62a307fbf4b5",
+        "to": "0x83faf97dc94733aaf9446bb01b01e2fdcc941c13",
+        "gas": "0x35db6",
+        "value": "0x0",
+        "input": "0x1332f0830000000000000000000000000000000000000000000000000000000000000000000000000000000000000000036cbd53842c5426634e7929541ec2318f3dcf7e00000000000000000000000000000000000000000000000000000000000001f4000000000000000000000000000000000000000000000000000000000000000f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001312d00",
+        "nonce": "0xb0",
+        "chainId": "0x14a34"
+      },
+      "additionalContracts": [],
+      "isFixedGasLimit": false
+    },
+    {
+      "hash": null,
+      "transactionType": "CALL",
+      "contractName": null,
+      "contractAddress": "0x83faf97dc94733aaf9446bb01b01e2fdcc941c13",
+      "function": "rebalance((address,address,uint24,int24,address),uint256)",
+      "functionAbi": "function rebalance(tuple(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) key, uint256 maxAmountIn) payable returns (uint256 spent)",
+      "arguments": [
+        "(0x0000000000000000000000000000000000000000, 0xdDEceb3220912d2cB1caF8b5EdC96b028B41AA55, 500, 10, 0x0000000000000000000000000000000000000000)",
+        "1000000000000"
+      ],
+      "transaction": {
+        "from": "0x0612d26676869afcf8bcfdcc55bd62a307fbf4b5",
+        "to": "0x83faf97dc94733aaf9446bb01b01e2fdcc941c13",
+        "gas": "0x32d4a",
+        "value": "0x0",
+        "input": "0x1332f0830000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ddeceb3220912d2cb1caf8b5edc96b028b41aa5500000000000000000000000000000000000000000000000000000000000001f4000000000000000000000000000000000000000000000000000000000000000a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e8d4a51000",
+        "nonce": "0xb1",
+        "chainId": "0x14a34"
+      },
+      "additionalContracts": [],
+      "isFixedGasLimit": false
+    },
+    {
+      "hash": null,
+      "transactionType": "CALL",
+      "contractName": null,
+      "contractAddress": "0x83faf97dc94733aaf9446bb01b01e2fdcc941c13",
+      "function": "rebalance((address,address,uint24,int24,address),uint256)",
+      "functionAbi": "function rebalance(tuple(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) key, uint256 maxAmountIn) payable returns (uint256 spent)",
+      "arguments": [
+        "(0x0000000000000000000000000000000000000000, 0x036CbD53842c5426634e7929541eC2318f3dCF7e, 500, 15, 0x844895857149E9AC5Dd9D436659CF608280F90c0)",
+        "20000000"
+      ],
+      "transaction": {
+        "from": "0x0612d26676869afcf8bcfdcc55bd62a307fbf4b5",
+        "to": "0x83faf97dc94733aaf9446bb01b01e2fdcc941c13",
+        "gas": "0x46a3b",
+        "value": "0x0",
+        "input": "0x1332f0830000000000000000000000000000000000000000000000000000000000000000000000000000000000000000036cbd53842c5426634e7929541ec2318f3dcf7e00000000000000000000000000000000000000000000000000000000000001f4000000000000000000000000000000000000000000000000000000000000000f000000000000000000000000844895857149e9ac5dd9d436659cf608280f90c00000000000000000000000000000000000000000000000000000000001312d00",
+        "nonce": "0xb2",
+        "chainId": "0x14a34"
+      },
+      "additionalContracts": [],
+      "isFixedGasLimit": false
+    },
+    {
+      "hash": null,
+      "transactionType": "CALL",
+      "contractName": null,
+      "contractAddress": "0x83faf97dc94733aaf9446bb01b01e2fdcc941c13",
+      "function": "rebalance((address,address,uint24,int24,address),uint256)",
+      "functionAbi": "function rebalance(tuple(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) key, uint256 maxAmountIn) payable returns (uint256 spent)",
+      "arguments": [
+        "(0x0000000000000000000000000000000000000000, 0xdDEceb3220912d2cB1caF8b5EdC96b028B41AA55, 500, 10, 0x844895857149E9AC5Dd9D436659CF608280F90c0)",
+        "1000000000000"
+      ],
+      "transaction": {
+        "from": "0x0612d26676869afcf8bcfdcc55bd62a307fbf4b5",
+        "to": "0x83faf97dc94733aaf9446bb01b01e2fdcc941c13",
+        "gas": "0x40cf9",
+        "value": "0x0",
+        "input": "0x1332f0830000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ddeceb3220912d2cb1caf8b5edc96b028b41aa5500000000000000000000000000000000000000000000000000000000000001f4000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000844895857149e9ac5dd9d436659cf608280f90c0000000000000000000000000000000000000000000000000000000e8d4a51000",
+        "nonce": "0xb3",
+        "chainId": "0x14a34"
+      },
+      "additionalContracts": [],
+      "isFixedGasLimit": false
+    }
+  ],
+  "receipts": [],
+  "libraries": [],
+  "pending": [],
+  "returns": {},
+  "timestamp": 1796509116346,
+  "chain": 84532,
+  "commit": "c6d8517"
+}
