@@ -11,6 +11,8 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parse } from "dotenv";
 import * as db from "@notslack/db";
+import { PrivyClient, generateP256KeyPair } from "@privy-io/node";
+import { privateKeyToAccount } from "viem/accounts";
 
 const root = new URL("../../", import.meta.url).pathname;
 const read = (p: string) => (existsSync(root + p) ? parse(readFileSync(root + p)) : {});
@@ -27,14 +29,28 @@ const orchSecret = local.ORCHESTRATOR_SHARED_SECRET ?? randomBytes(32).toString(
 const signerSecret = local.SIGNER_SHARED_SECRET ?? randomBytes(32).toString("hex");
 const ORCH_PORT = Number(process.env.ORCHESTRATOR_PORT ?? 7400);
 const SIGNER_PORT = Number(process.env.SIGNER_PORT ?? 7401);
-const next = { ...local, ORCHESTRATOR_URL: `http://127.0.0.1:${ORCH_PORT}`, ORCHESTRATOR_SHARED_SECRET: orchSecret, SIGNER_SHARED_SECRET: signerSecret };
+// The portal's session signer: a P-256 key registered with Privy as a key quorum. Owners add it to their embedded
+// wallet once (a Privy prompt in the browser); the Orchestrator then signs owner transactions with the private key.
+let signerId = local.PORTAL_SIGNER_ID;
+let signerKey = local.PORTAL_SIGNER_KEY;
+if (!signerId || !signerKey) {
+  const kp = await generateP256KeyPair();
+  const q = await new PrivyClient({ appId: privyId, appSecret: privySecret }).keyQuorums().create({ public_keys: [kp.publicKey], authorization_threshold: 1, display_name: "notSlack portal (dev)" });
+  signerId = q.id;
+  signerKey = kp.privateKey;
+  console.log(`created the portal session signer (key quorum ${signerId})`);
+}
+
+const next = { ...local, PORTAL_SIGNER_ID: signerId, PORTAL_SIGNER_KEY: signerKey, NEXT_PUBLIC_PORTAL_SIGNER_ID: signerId, ORCHESTRATOR_URL: `http://127.0.0.1:${ORCH_PORT}`, ORCHESTRATOR_SHARED_SECRET: orchSecret, SIGNER_SHARED_SECRET: signerSecret };
 writeFileSync(
   root + "main/.env.local",
   "# written by services/e2e/dev-stack.ts — local only, never commit\n" + Object.entries(next).map(([k, v]) => `${k}=${v}`).join("\n") + "\n",
   { mode: 0o600 },
 );
 
-const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://localhost/notslack_dev";
+// Postgres: DATABASE_URL from the shell or main/.env (Supabase session pooler), else the local Homebrew database.
+const DATABASE_URL = process.env.DATABASE_URL ?? portalEnv.DATABASE_URL ?? "postgres://localhost/notslack_dev";
+console.log(`database: ${new URL(DATABASE_URL).host}`);
 const sql = db.connect(DATABASE_URL);
 const applied = await db.migrate(sql);
 await sql.end();
@@ -56,11 +72,19 @@ const common = {
 const services: { name: string; dir: string; env: Record<string, string> }[] = [
   { name: "signer", dir: "services/signer", env: { SIGNER_PORT: String(SIGNER_PORT), SIGNER_SHARED_SECRET: signerSecret, SIGNER_ALLOW_LOCAL_KEYS: "true", ...localKeys } },
   { name: "relayer", dir: "services/relayer", env: { RELAYER_KEY: need("BROADCASTER_PK", blox.BROADCASTER_PK), SIGNER_URL: `http://127.0.0.1:${SIGNER_PORT}`, SIGNER_SHARED_SECRET: signerSecret } },
-  { name: "indexer", dir: "services/indexer", env: {} },
+  {
+    name: "indexer",
+    dir: "services/indexer",
+    // addresses only (no keys): the Transactions tab names the shared relayer and funder
+    env: {
+      ...(blox.BROADCASTER_PK ? { RELAYER_ADDRESS: privateKeyToAccount(blox.BROADCASTER_PK as `0x${string}`).address } : {}),
+      ...(blox.FUNDER_PK ? { FUNDER_ADDRESS: privateKeyToAccount(blox.FUNDER_PK as `0x${string}`).address } : {}),
+    },
+  },
   {
     name: "orchestrator",
     dir: "services/orchestrator",
-    env: { ORCHESTRATOR_PORT: String(ORCH_PORT), ORCHESTRATOR_SHARED_SECRET: orchSecret, RELAYER_KEY: blox.BROADCASTER_PK!, ...(blox.FUNDER_PK ? { FUNDER_PK: blox.FUNDER_PK } : {}) },
+    env: { ORCHESTRATOR_PORT: String(ORCH_PORT), ORCHESTRATOR_SHARED_SECRET: orchSecret, PORTAL_SIGNER_ID: signerId, PORTAL_SIGNER_KEY: signerKey, RELAYER_KEY: blox.BROADCASTER_PK!, ...(blox.FUNDER_PK ? { FUNDER_PK: blox.FUNDER_PK } : {}) },
   },
 ];
 
