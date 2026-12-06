@@ -15,9 +15,10 @@ const people: Person[] = [
 ];
 const req = { id: "r1", fn: "pay", status: "PENDING", amount: "500 USDC", supplier: "Acme", requester: "Dev" };
 
-test("a normal payment tags the finance approver, not the requester, revoked or unlinked people", () => {
-  assert.deepEqual(whoToTag(people, req), { users: ["UPRIYA"], role: "approve" });
-  assert.deepEqual(whoToTag(people, { ...req, requester: "Priya" }).users, ["UOWN"], "falls back to the owner when no other approver");
+test("a normal payment tags the owner and the finance approver, not the requester, revoked or unlinked people", () => {
+  assert.deepEqual(new Set(whoToTag(people, req).users), new Set(["UOWN", "UPRIYA"]));
+  assert.equal(whoToTag(people, req).role, "approve");
+  assert.deepEqual(whoToTag(people, { ...req, requester: "Priya" }).users, ["UOWN"], "the requester is never tagged");
 });
 
 test("a large payment tags the owner and the vetoers", () => {

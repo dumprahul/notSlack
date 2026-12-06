@@ -4,7 +4,7 @@
  * When a request reaches PENDING (made in Slack, the portal, or by an agent), the app replies in the card's thread
  * with @mentions, which is what actually pings people (edits to the card itself never do):
  *
- *   normal payment / swap   → the finance approvers (FAST_APPROVER); the owner if there are none linked
+ *   normal payment / swap   → the owner and the finance approvers (FAST_APPROVER); guardians if neither is linked
  *   time-locked (large pay, owner changes) → the owner (releases it) and the vetoers and guardians (can stop it)
  *
  * The person who asked is never tagged. Only people who are active and linked to a Slack user are tagged. Each
@@ -25,8 +25,9 @@ export function whoToTag(people: Person[], v: RequestView): { users: string[]; r
   if (isTimeLocked(v)) {
     return { users: ids(live.filter((p) => hasRole(p, "OWNER", "VETOER", "GUARDIAN"))), role: "veto-or-release" };
   }
-  const approvers = live.filter((p) => hasRole(p, "FAST_APPROVER"));
-  return { users: ids(approvers.length ? approvers : live.filter((p) => hasRole(p, "OWNER", "GUARDIAN"))), role: "approve" };
+  // the owner is always kept in the loop; finance approvers are tagged with them
+  const approvers = live.filter((p) => hasRole(p, "FAST_APPROVER", "OWNER"));
+  return { users: ids(approvers.length ? approvers : live.filter((p) => hasRole(p, "GUARDIAN"))), role: "approve" };
 }
 
 export function pingText(v: RequestView, users: string[], role: "approve" | "veto-or-release"): string {
