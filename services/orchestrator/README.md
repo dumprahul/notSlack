@@ -17,6 +17,8 @@ actor → business + principal (active, role) → token/amount/supplier → vaul
 | Owner (passkey) | setters, unpause | `set*`, `unpause` | `ownerRequest` → unsigned tx → `trackOwnerTx`, time lock (vetoable), `releaseTx` |
 | Owner (passkey) | change the time lock | Bloxchain `TIMELOCK_UPDATE` | `timeLockChange` → digest to sign → `timeLockSubmit` → Relayer; instant |
 
+Swaps use the **TreasuryGuardHook pool** for the pair when the vault allows it (`allowedPool` for staff, `agentPool` for agents). If not, they use the plain pool, which is the case for vaults from the V1 factory. The hook's refusals come back as named reasons: `PriceDeviation`, `SwapTooLarge`, `AgentCooldown`.
+
 **Time lock.** Each business picks its own at onboarding (`onboardBusiness({ timeLockSec })`, 1 to 90 days, default 24h). It is a single delay for the whole account: every delayed path (payLarge, setters, unpause, ownership transfer) uses it.
 - The orchestrator reads it from chain on every request. A payLarge deadline is lock + 48h, so the owner always has two days to release.
 - Changing the lock takes one owner signature and applies instantly, to new requests only. Shortening it is logged as `timelock.shorten.signed` for the Slack alert.
