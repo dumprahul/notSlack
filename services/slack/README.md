@@ -58,3 +58,7 @@ begin → router → agent ⇄ tools → finish
 - **memory**: each DM or Slack thread keeps its last 12 turns in process, so follow-ups like "same for Beta" work. A restart starts fresh.
 
 Needs `GEMINI_API_KEY` in `services/slack/.env` (never in `.env.example`; get one at aistudio.google.com/apikey). OpenAI and Claude also work: set `OPENAI_API_KEY` (models `OPENAI_MODEL`, `OPENAI_ROUTER_MODEL`) or `ANTHROPIC_API_KEY`, and choose with `LLM_PROVIDER=openai|gemini|anthropic` (with no choice, the first key found wins: Gemini, OpenAI, Claude). Answers take a few seconds to half a minute depending on Gemini load. `npm test -w @notslack/slack` runs the graph with scripted models, no API calls.
+
+## Who gets tagged
+
+When a request reaches PENDING (from Slack, the portal or an agent), the app replies in the card's thread with @mentions (`src/notify.ts`). A normal payment or swap tags the finance approvers (`FAST_APPROVER`), or the owner and guardians if none are linked. A large payment or owner change is time-locked, so it tags the owner (to release) and the vetoers and guardians (to stop it). The requester is never tagged, and neither are people who are revoked or not yet linked to a Slack user. Each request is announced once. People are tagged by role, so set roles in the portal and make sure each person's portal email matches their Slack email.

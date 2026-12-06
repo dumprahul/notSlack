@@ -33,6 +33,7 @@ import {
 import { buildApprovalCard, TERMINAL } from "./cards/approval.js";
 import { cardFromView, type RequestView } from "./cards/fromRequest.js";
 import { syncPeople } from "./slack/provision.js";
+import { pingApprovers } from "./notify.js";
 
 type Req = RequestView & { createdAt: string };
 type Tx = { hash: string; at: string; tag: string; label: string; status: string; requestId: string | null; fromName: string | null; toName: string | null };
@@ -108,7 +109,10 @@ async function syncRequests(c: WebClient, teamId: string, feed: Feed, first: boo
           text: `${r.fn} request ${r.amount ?? ""}`.trim(),
           blocks: buildApprovalCard(cardFromView(r, { txHash })),
         });
-        if (posted.ts) saveMessage(r.id, teamId, approvals, posted.ts, r.status);
+        if (posted.ts) {
+          saveMessage(r.id, teamId, approvals, posted.ts, r.status);
+          await pingApprovers(c, teamId, approvals, posted.ts, r);
+        }
       } catch (e: any) {
         console.warn("post card failed:", e?.data?.error ?? e?.message);
       }
@@ -124,6 +128,7 @@ async function syncRequests(c: WebClient, teamId: string, feed: Feed, first: boo
           blocks: buildApprovalCard(cardFromView(r, { txHash })),
         });
         setMessageStatus(r.id, r.status);
+        await pingApprovers(c, teamId, stored.channelId, stored.ts, r);
       } catch (e: any) {
         console.warn("update card failed:", e?.data?.error ?? e?.message);
       }
