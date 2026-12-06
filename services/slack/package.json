@@ -1,0 +1,23 @@
+{
+  "name": "@notslack/slack",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "dev": "tsx --watch src/main.ts",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@slack/bolt": "^4.2.0",
+    "bullmq": "^5.0.0",
+    "better-sqlite3": "^11.0.0",
+    "node-html-to-image": "^6.2.0",
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
