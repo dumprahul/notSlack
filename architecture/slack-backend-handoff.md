@@ -8,6 +8,53 @@ need our keys, our database or Privy. You only need the four values in §1.
 
 ---
 
+## 0. Quick start (15 minutes)
+
+**The backend is run by the dev host (the person who owns the notSlack repo).** It is already running when you
+start: orchestrator + signer + relayer + indexer, Supabase Postgres, Upstash Redis, a Cloudflare tunnel in front
+of the orchestrator, all on Base Sepolia. You do not install or run any of that. Architecture and vocabulary:
+[slack-integration.md §0](./slack-integration.md).
+
+1. **Pull:** `git pull origin master`, then `npm install` at the repo root. Your code goes in `services/slack/` (§9).
+2. **Receive three values from the dev host** (never in git, never in chat; use a password manager):
+
+   ```bash
+   # services/slack/.env
+   ORCHESTRATOR_URL=https://<random>.trycloudflare.com   # changes if the dev host restarts the tunnel
+   ORCHESTRATOR_SHARED_SECRET=<64 hex chars>
+   REDIS_URL=rediss://default:<password>@<host>.upstash.io:6379   # note rediss:// (TLS)
+   ```
+
+3. **Add your own Slack values** to the same file (from your Slack app settings): `SLACK_BOT_TOKEN`,
+   `SLACK_APP_TOKEN` (Socket Mode), `SLACK_SIGNING_SECRET`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`. Commit only
+   `.env.example` with the names.
+4. **Smoke test the connection** (`services/slack/scripts/ping.ts`, run `npx tsx scripts/ping.ts`):
+
+   ```ts
+   import { createHmac } from "node:crypto";
+   const url = process.env.ORCHESTRATOR_URL!, secret = process.env.ORCHESTRATOR_SHARED_SECRET!;
+   console.log("health:", await (await fetch(`${url}/health`)).json());          // expect { ok: true }
+   const body = JSON.stringify({ actor: { kind: "slack", teamId: "T_UNLINKED", userId: "U_UNLINKED" } });
+   const ts = Math.floor(Date.now() / 1000);
+   const mac = createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");
+   const r = await fetch(`${url}/v1/overview`, { method: "POST", headers: { "content-type": "application/json", "x-notslack-auth": `${ts}.${mac}` }, body });
+   console.log(r.status, await r.json());
+   // 422 { error: "NoBusiness", ... }  → signature OK, workspace just isn't linked yet. THIS IS SUCCESS.
+   // 401 unauthorized                  → wrong secret or clock off by more than 60 s
+   ```
+
+   Redis check: `new Queue("notslack-slack-updates", { connection: { url: REDIS_URL } }).getJobCounts()` should
+   return without error.
+5. **Send the dev host** your workspace id (`T…`) and each tester's Slack user id (`U…`) + email. They link
+   them to a test business (§6). After that `overview` returns real balances.
+6. **Build in the order of §10 of [slack-integration.md](./slack-integration.md)**; start with approval cards.
+
+**"Add to Slack" OAuth** (already scaffolded in `tests/dashboard/app/api/slack/callback/route.ts`): after the code
+exchange, store `team.id` + the bot token in **your own** store (§9 `store.ts`) and tell the dev host the `team.id`
+so the workspace gets bound. Slack tokens never go to the notSlack backend.
+
+---
+
 ## 1. What we give you (and nothing else)
 
 | Value | What it is | How you get it |

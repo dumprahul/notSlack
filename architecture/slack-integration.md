@@ -4,6 +4,79 @@ For whoever builds the Slack Bolt app. The portal stays the setup surface; Slack
 Everything the portal can show or do has a home in the workspace. This doc says where, and which backend call
 backs it.
 
+## 0. Everything that exists and runs today (read this first)
+
+notSlack is a treasury product: a business has an on-chain **account** (Bloxchain "gov") and a **vault**
+(`BusinessTreasury`) on **Base Sepolia (chain 84532)**. People and AI agents request payments and swaps; the vault's
+rules (supplier allowlist, per-token caps, daily limits, time locks, veto, pause) are enforced **by the contracts**.
+The portal and Slack are two front ends over the same backend.
+
+### Repo map
+
+| Path | What it is | Who owns it |
+|---|---|---|
+| `contracts/` | Solidity: vault, factory, guard hook, pools. Already deployed (`contracts/deployments/84532.json`). | done |
+| `packages/blox` | TypeScript SDK over the contracts: tx builders, readers, `labelTx`. | done |
+| `packages/db` | Postgres schema (migrations 001–006) and typed queries. | done |
+| `packages/shared` | HMAC request signing shared by services. | done |
+| `services/orchestrator` | **The API Slack talks to.** Policy, requests, roles, portal API. | done |
+| `services/signer` | Asks Privy to sign for members and agents. Never exposed. | done |
+| `services/relayer` | Submits signed meta-transactions through a funded broadcaster. | done |
+| `services/indexer` | Watches the chain, updates DB, writes the `chain_tx` ledger, pushes status events to Redis. | done |
+| `services/e2e` | `dev-stack.ts` starts all four services; live test scripts. | done |
+| `main/` | The Next.js **portal** (Privy login, setup wizard, dashboard, requests, transactions, team…). | done |
+| `tests/dashboard/` | Oovia's Next.js scaffold with the Slack **"Add to Slack" OAuth callback** (`app/api/slack/callback`). | Slack side |
+| `tests/slack-bolt/` | Bolt Socket Mode tryout. | Slack side |
+| `services/slack/` | **The Slack app to be built** (layout in the handoff doc §9). | Slack side |
+
+### Runtime map (what is running when the stack is up)
+
+```
+                          ┌────────────────── your laptop (dev) ──────────────────┐
+ Slack workspace          │                                                        │
+   │  Socket Mode         │  orchestrator :7400 ──► signer :7401 ──► Privy (cloud) │
+   ▼                      │       │  ▲                                             │
+ Slack app ──HTTPS+HMAC──►│  Cloudflare tunnel → https://<random>.trycloudflare.com│
+ (services/slack)         │       ▼  │                                             │
+   ▲                      │  relayer ─► Base Sepolia RPC ─► contracts              │
+   │ BullMQ events        │  indexer ◄─ chain logs; writes DB + Redis events       │
+   └──── Upstash Redis ◄──┴────────────────────────────────────────────────────────┘
+                              Postgres = Supabase (project "notslack", ap-south-1)
+```
+
+| Component | Where | Notes |
+|---|---|---|
+| Orchestrator | `127.0.0.1:7400` (public via Cloudflare quick tunnel) | `GET /health`, `POST /v1/<action>`; every call HMAC-signed |
+| Signer | `127.0.0.1:7401` | internal only, never tunnelled |
+| Database | Supabase Postgres (session pooler) | RLS on; only the backend connects |
+| Queue | Upstash Redis (`rediss://`, TLS) | BullMQ queue `notslack-slack-updates` |
+| Chain | Base Sepolia | explorer `https://sepolia.basescan.org` |
+| Wallets | Privy server wallets (members, agents) + owner embedded wallets | no raw keys in our DB |
+| Tunnel URL | changes every time `cloudflared` restarts | the dev host re-sends it to the Slack side |
+
+Contracts that matter (public, Base Sepolia): BusinessFactory `0xF2eB1BF57A4C9e589aDd50237eCF445C729669E5`,
+TreasuryGuardHook `0x844895857149E9AC5Dd9D436659CF608280F90c0`, OpenUSD `0xdDEceb3220912d2cB1caF8b5EdC96b028B41AA55`,
+USDC (Circle test) `0x036CbD53842c5426634e7929541eC2318f3dCF7e`.
+
+### Vocabulary
+
+- **Business**: one company; has `gov` (account), `vault`, a Slack workspace (`slack_team_id`) and members.
+- **Member**: a person with a Privy wallet and on-chain roles (requester, approver, guardian, vetoer…). Matched to a Slack user via `member.slack_user_id`.
+- **Agent**: a non-human principal with its own wallet and an `nsk_…` API key. It calls the API directly. It does **not** act through Slack.
+- **Request**: one payment/swap/settings change, with a UUID, a status and (if large or a settings change) a time lock + veto window.
+- **Supplier**: a named, allowlisted payee. Everyone refers to suppliers by **name**; nobody types addresses.
+- **Ledger (`chain_tx`)**: every on-chain tx of the business, tagged (`pay.request`, `set_recipient.release`, `gas.fund`…).
+
+### What each side must provide before it works end to end
+
+| Needs | Provided by |
+|---|---|
+| Running stack + tunnel + Redis + secrets | the backend host (see handoff doc §0) |
+| A business with members matched to Slack users, workspace id bound | backend host, once the Slack side shares `T…`/`U…` ids |
+| Bolt app, channels, cards, commands, event consumer | the Slack side |
+
+---
+
 ## 1. The model in one picture
 
 ```
