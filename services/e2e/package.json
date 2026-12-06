@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "gate:p6": "tsx p6-gate.ts",
     "release:p6": "tsx p6-release.ts",
-    "gate:timelock": "tsx timelock-gate.ts"
+    "gate:timelock": "tsx timelock-gate.ts",
+    "dev:stack": "tsx dev-stack.ts"
   },
   "dependencies": {
     "@notslack/blox": "0.1.0",
