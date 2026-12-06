@@ -79,14 +79,21 @@ export async function runInvoice(text: string, deps: { asker: { role?: string; r
   const inv = await parseInvoice(body);
   if ("error" in inv) return { text: `⚠️ ${inv.error}` };
 
+  return payStructured(inv, deps.key);
+}
+
+/** Decide and act on an already-structured invoice with the Invoice Bot's key. Used by the invoice reader and by Recurring Bills. */
+export async function payStructured(inv: Invoice, key: string): Promise<Posted> {
+  const token = inv.token.toUpperCase() === "OPENUSD" ? "OpenUSD" : inv.token.toUpperCase();
+  const amount = inv.amount.replace(/[, ]/g, "");
   try {
-    const o = await agentCall<any>(deps.key, "overview");
+    const o = await agentCall<any>(key, "overview");
     const d = decide(inv, o);
     const label = `${inv.amount} ${inv.token} → ${inv.supplier}${inv.invoice ? ` (invoice ${inv.invoice})` : ""}`;
     if (d.route === "refuse") return { text: `🧾 I did not pay ${label}. ${d.why}` };
-    const r = await agentCall<any>(deps.key, d.route, d.route === "autoPay"
-      ? { to: inv.supplier, token: inv.token.toUpperCase() === "OPENUSD" ? "OpenUSD" : inv.token.toUpperCase(), amount: inv.amount.replace(/[, ]/g, ""), invoice: inv.invoice }
-      : { to: inv.supplier, token: inv.token.toUpperCase() === "OPENUSD" ? "OpenUSD" : inv.token.toUpperCase(), amount: inv.amount.replace(/[, ]/g, ""), reason: inv.reason ?? (inv.invoice ? `Invoice ${inv.invoice}` : undefined) });
+    const r = await agentCall<any>(key, d.route, d.route === "autoPay"
+      ? { to: inv.supplier, token, amount, invoice: inv.invoice }
+      : { to: inv.supplier, token, amount, reason: inv.reason ?? (inv.invoice ? `Invoice ${inv.invoice}` : undefined) });
     return d.route === "autoPay"
       ? { text: `🧾 *Auto-paid* ${label}. ${d.why}${r.next ? `\n_${r.next}_` : ""}` }
       : { text: `🧾 *Sent for approval:* ${label}. ${d.why} An approver will be tagged in #ns-approvals.${r.next ? `\n_${r.next}_` : ""}` };

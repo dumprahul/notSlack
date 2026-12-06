@@ -77,3 +77,20 @@ The portal's agents are identities with a wallet and an API key; this app is wha
 | **Risk Agent** | Watches every pending request on each feed poll and flags supplier-list changes, large payments, unpauses and request bursts in `#ns-alerts`, tagging the owner and guardians. Flags only, unless `RISK_AUTO_VETO=1`: then a HIGH-risk time-locked request is vetoed with its own key. It never pauses by itself. | flagging: nothing; vetoing: `RISK_AGENT_KEY` |
 
 Get each key in the portal: **Team → the agent → New API key** (it is shown once; the old key stops working). Put it in `services/slack/.env`, never in `.env.example`. Optional: `RISK_HIGH_AMOUNT` (default 10000).
+
+## The agent roster (every workspace gets these)
+
+`/notslack agents` lists them, with status and last run; the same roster is posted in `#ns-agents` when the workspace connects. Every agent posts under its own name and avatar.
+
+| Agent | Kind | What it produces | Needs |
+|---|---|---|---|
+| Invoice Bot | on-chain (portal onboarding creates it) | pays or sends invoices for approval | `INVOICE_BOT_KEY` |
+| Risk Agent | on-chain (portal onboarding creates it) | risk flags in `#ns-alerts`, optional veto | `RISK_AGENT_KEY` to veto |
+| Recurring Bills | Slack | pays monthly bills on their day (`/notslack bill add <supplier> <amount> <token> <day>`) | `INVOICE_BOT_KEY` |
+| Circuit Breaker | Slack | alert on 5 refused attempts in 10 min; pauses only if `CIRCUIT_BREAKER_AUTO_PAUSE=1` | `RISK_AGENT_KEY` to pause |
+| Treasury Reporter | Slack | daily report in `#ns-treasury` (`REPORT_HOUR_UTC`, default 9), or `/notslack report` | nothing |
+| Approval Reminder | Slack | nudges in the request's thread after `REMINDER_AFTER_MIN` (30), at most 3 times; tells the owner when a time lock ends | nothing |
+| Cash-flow Forecaster | Slack | warns in `#ns-alerts` when pending requests and bills near a balance | nothing |
+| Reconciler | Slack | flags completed payments without a transaction, stuck or reverted ones | nothing |
+
+The portal's onboarding wizard already adds Invoice Bot and Risk Agent to every new business. The Slack agents need no wallet: they read the treasury as the owner's linked Slack identity (read-only) and are on from the first minute. The owner can switch any of them off with `/notslack agents off <name>`.

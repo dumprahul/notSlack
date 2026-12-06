@@ -67,6 +67,17 @@ db.exec(`
     PRIMARY KEY (team_id, key)
   );
 
+  CREATE TABLE IF NOT EXISTS bill (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    team_id   TEXT NOT NULL,
+    supplier  TEXT NOT NULL,
+    amount    TEXT NOT NULL,
+    token     TEXT NOT NULL,
+    day       INTEGER NOT NULL,
+    added_by  TEXT NOT NULL,
+    last_run  TEXT
+  );
+
   CREATE TABLE IF NOT EXISTS pending_action (
     id         TEXT PRIMARY KEY,
     team_id    TEXT NOT NULL,
@@ -224,3 +235,16 @@ export function takePendingAction(id: string): PendingAction | null {
 export function prunePendingActions(maxAgeMs = 3600_000) {
   db.prepare("DELETE FROM pending_action WHERE created_at < ?").run(Date.now() - maxAgeMs);
 }
+
+// ---------------------------------------------------------------------------
+// Recurring bills (the Recurring Bills agent pays these once a month, on `day`)
+// ---------------------------------------------------------------------------
+export type Bill = { id: number; teamId: string; supplier: string; amount: string; token: string; day: number; addedBy: string; lastRun: string | null };
+const billOf = (r: any): Bill => ({ id: r.id, teamId: r.team_id, supplier: r.supplier, amount: r.amount, token: r.token, day: r.day, addedBy: r.added_by, lastRun: r.last_run });
+export function addBill(teamId: string, b: { supplier: string; amount: string; token: string; day: number; addedBy: string }): number {
+  const r = db.prepare("INSERT INTO bill (team_id, supplier, amount, token, day, added_by) VALUES (?, ?, ?, ?, ?, ?)").run(teamId, b.supplier, b.amount, b.token, b.day, b.addedBy);
+  return Number(r.lastInsertRowid);
+}
+export const listBills = (teamId: string): Bill[] => (db.prepare("SELECT * FROM bill WHERE team_id = ? ORDER BY day, id").all(teamId) as any[]).map(billOf);
+export const removeBill = (teamId: string, id: number): boolean => db.prepare("DELETE FROM bill WHERE team_id = ? AND id = ?").run(teamId, id).changes > 0;
+export const markBillRun = (id: number, ym: string) => void db.prepare("UPDATE bill SET last_run = ? WHERE id = ?").run(ym, id);

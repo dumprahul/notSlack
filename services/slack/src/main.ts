@@ -44,6 +44,11 @@ import { isAdmin } from "./roles.js";
 import { pollTeam, startFeed } from "./feed.js";
 import { ownerIds } from "./notify.js";
 import { runInvoice } from "./agents/invoiceBot.js";
+import { AGENTS, agentById } from "./agents/catalog.js";
+import { rosterBlocks } from "./agents/roster.js";
+import { recordRun, setEnabled } from "./agents/registry.js";
+import { reportNow } from "./agents/run.js";
+import { addBill, listBills, removeBill } from "./store.js";
 import { OWNER_ONLY, expired, loadProposal, postProposal, proposalBlocks, takeProposal } from "./proposals.js";
 
 // ---------------------------------------------------------------------------
@@ -243,6 +248,7 @@ const HELP = [
   "`/notslack overview` — balances, limits, suppliers, pending",
   "`/notslack pay [supplier amount token]` · `/notslack swap [from to amount]`",
   "`/notslack invoice <pasted invoice>` — Invoice Bot pays it (auto-pay) or sends it for approval",
+  "`/notslack agents` — your agents and their status · `report` — a treasury report now · `bill add|list|remove` — recurring bills",
   "`/notslack requests` · `transactions` · `activity` · `team` · `limits`",
   "`/notslack supplier list` · owner: `supplier add <name> <0xaddress>` · `supplier remove <name>`",
   "`/notslack pause [reason]` (guardian) · owner: `unpause` · `timelock <hours>`",
@@ -263,6 +269,46 @@ app.command("/notslack", async ({ command, ack, client, context }) => {
     if (verb === "connect") return await connect(client, command, rest[0] ?? "");
     if (verb === "help") return await say("notSlack help", [{ type: "section", text: { type: "mrkdwn", text: HELP } }]);
 
+    // ---- agents ------------------------------------------------------------
+    if (verb === "agents" || verb === "agent") {
+      const [what, ...nameParts] = rest;
+      if (what === "on" || what === "off") {
+        const me = await callAs<OverviewData>(client, act, "overview");
+        if (me.role !== "owner") return await say("Only the owner can switch agents on or off.");
+        const a = agentById(nameParts.join(" "));
+        if (!a) return await say(`No agent called "${nameParts.join(" ")}". Names: ${AGENTS.map((x) => x.name).join(", ")}.`);
+        setEnabled(act.teamId, a.id, what === "on");
+        return await say(`${a.emoji} *${a.name}* is now ${what === "on" ? "on" : "off"}.`);
+      }
+      return await say("Your notSlack agents", rosterBlocks(act.teamId));
+    }
+    if (verb === "report") {
+      const me = await callAs<OverviewData>(client, act, "overview");
+      if (me.role !== "owner" && !(me.roles ?? []).some((r) => ["GUARDIAN", "FAST_APPROVER", "REQUESTER"].includes(r))) return await say("Only team members can ask for a report.");
+      await say("📊 Building the report…");
+      return await reportNow(client, act.teamId);
+    }
+    if (verb === "bill" || verb === "bills") {
+      const [action = "list", ...b] = rest;
+      if (action === "list") {
+        const bills = listBills(act.teamId);
+        return await say(bills.length ? bills.map((x) => `#${x.id} · ${x.supplier} · ${x.amount} ${x.token} · day ${x.day} of the month${x.lastRun ? ` · last paid ${x.lastRun}` : ""}`).join("\n") : "No recurring bills. Add one: `/notslack bill add <supplier> <amount> <token> <day 1-28>`");
+      }
+      const me = await callAs<OverviewData>(client, act, "overview");
+      if (me.role !== "owner") return await say("Only the owner can add or remove recurring bills.");
+      if (action === "remove") return await say(removeBill(act.teamId, Number(b[0])) ? "Removed." : "No bill with that number.");
+      if (action === "add") {
+        const day = Number(b[b.length - 1]);
+        const token = (b[b.length - 2] ?? "").toUpperCase() === "OPENUSD" ? "OpenUSD" : (b[b.length - 2] ?? "").toUpperCase();
+        const amount = b[b.length - 3];
+        const supplier = b.slice(0, -3).join(" ");
+        if (!supplier || !(Number(amount) > 0) || !["USDC", "OpenUSD", "ETH"].includes(token) || !(day >= 1 && day <= 28)) return await say("Usage: `/notslack bill add <supplier> <amount> <USDC|OpenUSD|ETH> <day 1-28>`");
+        if (!me.suppliers.some((s) => s.name.toLowerCase() === supplier.toLowerCase())) return await say(`"${supplier}" is not a registered supplier. Add it first.`);
+        const id = addBill(act.teamId, { supplier, amount, token, day, addedBy: act.userId });
+        return await say(`Recurring bill #${id}: *${supplier}* ${amount} ${token} on day ${day} each month. Recurring Bills pays it through Invoice Bot (auto-pay if eligible, otherwise an approver).`);
+      }
+      return await say("Usage: `/notslack bill list | add <supplier> <amount> <token> <day> | remove <number>`");
+    }
     if (verb === "invoice") {
       await say("🧾 Invoice Bot is reading it…");
       return await handleInvoice(client, act, channelId, undefined, `invoice ${rest.join(" ")}`);
@@ -539,6 +585,7 @@ async function handleInvoice(client: any, act: Actor, channelId: string, threadT
   }
   const out = await runInvoice(text, { asker: me, key: process.env.INVOICE_BOT_KEY }).catch((e) => ({ text: `⚠️ ${e?.message ?? "Invoice Bot failed"}` }));
   await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, text: out.text, username: "Invoice Bot", icon_emoji: ":receipt:", mrkdwn: true });
+  recordRun(act.teamId, "invoice", out.text.replace(/[*_`]/g, "").slice(0, 100));
 }
 
 async function handleAgentMessage(client: any, act: Actor, channelId: string, threadTs: string | undefined, userText: string, isDm: boolean) {

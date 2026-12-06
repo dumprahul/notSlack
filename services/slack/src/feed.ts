@@ -34,13 +34,13 @@ import { buildApprovalCard, TERMINAL } from "./cards/approval.js";
 import { cardFromView, type RequestView } from "./cards/fromRequest.js";
 import { syncPeople } from "./slack/provision.js";
 import { pingApprovers } from "./notify.js";
-import { riskSweep } from "./agents/riskAgent.js";
+import { runAgentsOnFeed } from "./agents/run.js";
 
-type Req = RequestView & { createdAt: string };
-type Tx = { hash: string; at: string; tag: string; label: string; status: string; requestId: string | null; fromName: string | null; toName: string | null };
-type Act = { at: string; actor: string; action: string; source: string; text: string; tone: "ok" | "refused" | "pending" | "info"; requestId?: string };
-type Member = { kind: "member" | "agent"; id: string; name: string; email: string | null; roles: string[]; status: string };
-type Feed = { businessId: string; slug: string; name: string; requests: Req[]; transactions: Tx[]; activity: Act[]; team: { members: Member[] } };
+export type Req = RequestView & { createdAt: string };
+export type Tx = { hash: string; at: string; tag: string; label: string; status: string; requestId: string | null; fromName: string | null; toName: string | null };
+export type Act = { at: string; actor: string; action: string; source: string; text: string; tone: "ok" | "refused" | "pending" | "info"; requestId?: string };
+export type Member = { kind: "member" | "agent"; id: string; name: string; email: string | null; roles: string[]; status: string };
+export type Feed = { businessId: string; slug: string; name: string; requests: Req[]; transactions: Tx[]; activity: Act[]; team: { members: Member[] } };
 
 const EXPLORER = "https://sepolia.basescan.org";
 const BACKFILL = 5;
@@ -207,7 +207,7 @@ export async function pollTeam(teamId: string) {
   const first = !hasSeenAny(teamId, "bootstrap");
   try {
     await syncRequests(c, teamId, feed, first);
-    await riskSweep(c, teamId, feed.requests).catch((e) => console.warn("risk sweep:", e?.message ?? e));
+    await runAgentsOnFeed(c, teamId, feed).catch((e) => console.warn("agents:", e?.message ?? e));
     await syncTransactions(c, teamId, feed, first);
     await syncActivity(c, teamId, feed, first);
     const changed = await syncTeam(c, teamId, feed);

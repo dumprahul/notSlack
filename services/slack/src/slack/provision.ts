@@ -4,6 +4,7 @@
  * Everything here is idempotent: running it again never duplicates a channel and only changes a person's
  * channel access when their roles changed.
  */
+import { postRoster } from "../agents/roster.js";
 import { nsSlack } from "../notslack.js";
 import {
   getChannel,
@@ -144,6 +145,7 @@ export async function connectWorkspace(client: any, teamId: string, teamName: st
   saveInstallation(teamId, botToken, botUserId);
   const channels = await provisionChannels(client, teamId);
   const sync = await syncPeople(client, teamId);
+  await postRoster(client, teamId, sync.people.filter((p) => p.kind === "agent" && !/^(invoice bot|risk agent)$/i.test(p.name)).map((p) => p.name)).catch((e) => console.warn("roster post failed:", e?.message ?? e));
   const approvals = channels["ns-approvals"];
   if (approvals) {
     await client.chat.postMessage({

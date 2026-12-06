@@ -17,6 +17,7 @@ import { agentCall } from "../notslack.js";
 import { markSeen } from "../store.js";
 import { getChannel } from "../store.js";
 import { idsWithRoles } from "../notify.js";
+import { recordRun } from "./registry.js";
 import type { RequestView } from "../cards/fromRequest.js";
 
 export type Level = "low" | "medium" | "high";
@@ -67,6 +68,7 @@ export async function riskSweep(client: any, teamId: string, requests: Req[]): P
         vetoed = `\n(I tried to veto it but the vault refused: ${e?.message ?? "error"}.)`;
       }
     }
+    recordRun(teamId, "risk", `${risk.level} risk: ${r.fn} ${r.id.slice(0, 8)}…${vetoed ? ", vetoed" : ""}`);
     try {
       await client.chat.postMessage({
         channel: alerts,
