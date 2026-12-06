@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Signer Service (spec \u00a76.3, \u00a713.1): isolated, signs a fixed list of intent types with server wallets.",
+  "description": "Signer Service (spec §6.3, §13.1): isolated, signs a fixed list of intent types with server wallets.",
   "scripts": {
     "start": "tsx src/main.ts",
     "typecheck": "tsc --noEmit",
@@ -14,6 +14,7 @@
     "@notslack/blox": "0.1.0",
     "@notslack/db": "0.1.0",
     "@notslack/shared": "0.1.0",
+    "@privy-io/node": "0.42.0",
     "viem": "2.58.10",
     "zod": "4.6.7"
   },
