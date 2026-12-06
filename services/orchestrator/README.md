@@ -26,13 +26,19 @@ Swaps use the **TreasuryGuardHook pool** for the pair when the vault allows it (
 - The orchestrator reads it from chain on every request. A payLarge deadline is lock + 48h, so the owner always has two days to release.
 - Changing the lock takes one owner signature and applies instantly, to new requests only. Shortening it is logged as `timelock.shorten.signed` for the Slack alert.
 
+**Portal (Privy).** `POST /portal/<action>` (HMAC, body `{ user, ...input }`) is on when `PRIVY_APP_ID`/`PRIVY_APP_SECRET` and `RELAYER_KEY` are set (`src/portal.ts`).
+- `user` is what the portal's server verified from the Privy access token: `userId`, `email`, the embedded `wallet`, and the token itself (`jwt`) only for owner actions.
+- The owner is matched by Privy user id (`business.owner_privy_user_id`); members by Privy id or invited email. Staff actions from the portal go through `/v1/<action>` with actor `{ kind: "privy", businessId, userId, email }`.
+- Owner actions are signed by the owner's embedded wallet: Privy exchanges the JWT for the user's signing key (`authorizationContext.user_jwts`). No key reaches us.
+- `onboard` maps the wizard config to `BusinessSetup` + `Org`, creates Privy server wallets for the team and agents, and runs `onboardBusiness()` in the background; `onboardStatus` returns progress, the read-back, and fresh agent API keys once.
+
 **Pre-flight.** Every call is simulated (`eth_call` from 0xGov) before anything is signed. A vault revert becomes `422 { error: "<VaultError>", reason: "<plain words>" }`.
 
 **HTTP.** `POST /v1/<action>`:
 - Slack app and portal: HMAC header `x-notslack-auth`, body `{ actor, ...input }`.
 - Agents: `authorization: Bearer <apiKey>`. They can only call the spec §13.3 tools: `requestPayment`, `autoPay`, `swap`, `overview`, plus `veto` and `pause` (which need the VETOER and GUARDIAN roles, so in practice only the Risk Agent). Agents name suppliers and never pass an address. Auto-pay only goes to auto-pay-eligible suppliers.
 
-**Env.** `ORCHESTRATOR_PORT`, `ORCHESTRATOR_SHARED_SECRET`, `RPC_URL`, `DATABASE_URL`, `REDIS_URL`.
+**Env.** `ORCHESTRATOR_PORT`, `ORCHESTRATOR_SHARED_SECRET`, `RPC_URL`, `DATABASE_URL`, `REDIS_URL`; for the portal `PRIVY_APP_ID`, `PRIVY_APP_SECRET`, `RELAYER_KEY` (submits onboarding batches), `FUNDER_PK` (testnet gas + faucet).
 
 **Tests.**
 - `npm test`: routing rules and HTTP auth.

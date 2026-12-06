@@ -17,6 +17,8 @@
     "@notslack/db": "0.1.0",
     "@notslack/relayer": "0.1.0",
     "@notslack/shared": "0.1.0",
+    "@notslack/signer": "0.1.0",
+    "@privy-io/node": "0.42.0",
     "viem": "2.58.10",
     "zod": "4.6.7"
   },

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { AUTH_HEADER, fromWire, toWire, verifyBody } from "@notslack/shared";
 import { Rejected } from "./errors.ts";
 import type { Actor, Orchestrator, OwnerFn } from "./orchestrator.ts";
+import type { Portal, PortalUser } from "./portal.ts";
 
 const str = z.string().min(1).max(200);
 const amount = z.string().regex(/^[\d,]+(\.\d+)?$/);
@@ -14,7 +15,84 @@ const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
 const ActorSchema = z.union([
   z.object({ kind: z.literal("slack"), teamId: str, userId: str }),
   z.object({ kind: z.literal("owner"), businessId: z.string().uuid() }),
+  z.object({ kind: z.literal("privy"), businessId: z.string().uuid(), userId: str, email: z.string().email().optional() }),
 ]);
+
+// ------------------------------------------------------------ portal (POST /portal/<action>, HMAC, body { user, ...input })
+const UserSchema = z.object({
+  userId: str,
+  email: z.string().email().optional(),
+  wallet: z.object({ id: str, address: z.string().regex(/^0x[0-9a-fA-F]{40}$/) }).optional(),
+  jwt: z.string().min(20).max(4000).optional(),
+});
+const bid = z.string().uuid();
+const num = z.union([z.number(), z.string().regex(/^\d+(\.\d+)?$/)]);
+const policyUnits = z.object({
+  enabled: z.boolean(),
+  fastCap: num, dailyLimit: num, agentCap: num, agentDailyLimit: num, autoCap: num, autoDailyLimit: num,
+  swapCap: num, dailySwapLimit: num, agentSwapCap: num, agentDailySwapLimit: num,
+});
+const token = z.enum(["USDC", "OpenUSD", "ETH"]);
+const PortalConfigSchema = z.object({
+  name: z.string().min(1).max(80),
+  slug: z.string().min(3).max(32),
+  timeLockSec: z.number().int(),
+  tokens: z.object({ USDC: policyUnits.optional(), OpenUSD: policyUnits.optional(), ETH: policyUnits.optional() }),
+  suppliers: z.array(z.object({ name: str, address: z.string(), autoPay: z.boolean(), monthlyCap: z.number().optional(), token: token.optional() })).max(50),
+  autoPayEnabled: z.boolean(),
+  pools: z.record(z.string(), z.object({ staff: z.boolean(), agent: z.boolean() })),
+  maxSlippageBps: z.number().int(),
+  maxAgentSwapsPerDay: z.number().int(),
+  members: z.array(z.object({ name: str, email: z.string().max(200), roles: z.array(z.string()).max(6) })).max(30),
+  agents: z.array(z.object({ name: str, type: z.enum(["worker", "watchdog"]), canRequest: z.boolean().optional(), canAutoPay: z.boolean().optional(), canSwap: z.boolean().optional() })).max(10),
+  recovery: z.string().optional(),
+});
+const PORTAL = {
+  session: z.object({}),
+  onboard: z.object({ config: PortalConfigSchema }),
+  onboardStatus: z.object({ businessId: bid, takeKeys: z.boolean().optional() }),
+  requests: z.object({ businessId: bid }),
+  team: z.object({ businessId: bid }),
+  activity: z.object({ businessId: bid }),
+  policies: z.object({ businessId: bid }),
+  ownerChange: z.object({
+    businessId: bid,
+    change: z.union([
+      z.object({ op: z.literal("setTokenPolicy"), token, policy: policyUnits, reason: z.string().max(500).optional() }),
+      z.object({ op: z.literal("unpause"), reason: z.string().max(500).optional() }),
+      z.object({ op: z.literal("setRecipient"), address: z.string().regex(/^0x[0-9a-fA-F]{40}$/), ok: z.boolean(), name: z.string().min(1).max(80).optional(), reason: z.string().max(500).optional() }),
+      z.object({ op: z.literal("setSwapParams"), maxSlippageBps: z.number().int().min(0).max(1000), maxAgentSwapsPerDay: z.number().int().min(0).max(255), reason: z.string().max(500).optional() }),
+    ]),
+  }),
+  ownerRelease: z.object({ businessId: bid, requestId: z.string().uuid() }),
+  ownerCancel: z.object({ businessId: bid, requestId: z.string().uuid() }),
+  ownerTimeLock: z.object({ businessId: bid, seconds: z.union([z.string().regex(/^\d{1,10}$/), z.number().int().positive()]).transform((x) => BigInt(x)), reason: z.string().max(500).optional() }),
+  faucet: z.object({ businessId: bid }),
+  updateTeam: z.object({ businessId: bid, members: z.array(z.object({ name: str, email: z.string().max(200), roles: z.array(z.string()).max(6) })).max(30), agents: z.array(z.object({ name: str, type: z.enum(["worker", "watchdog"]), canRequest: z.boolean().optional(), canAutoPay: z.boolean().optional(), canSwap: z.boolean().optional() })).max(10) }),
+  revoke: z.object({ businessId: bid, kind: z.enum(["member", "agent"]), id: z.string().uuid() }),
+  rotateAgentKey: z.object({ businessId: bid, id: z.string().uuid() }),
+} as const;
+type PortalAction = keyof typeof PORTAL;
+
+function runPortal(p: Portal, action: PortalAction, u: PortalUser, i: any) {
+  switch (action) {
+    case "session": return p.session(u);
+    case "onboard": return p.onboard(u, i.config);
+    case "onboardStatus": return p.onboardStatus(u, i.businessId, i.takeKeys ?? true);
+    case "requests": return p.requests(u, i.businessId);
+    case "team": return p.team(u, i.businessId);
+    case "activity": return p.activity(u, i.businessId);
+    case "policies": return p.policies(u, i.businessId);
+    case "ownerChange": return p.ownerChange(u, i.businessId, i.change);
+    case "ownerRelease": return p.ownerRelease(u, i.businessId, i.requestId);
+    case "ownerCancel": return p.ownerCancel(u, i.businessId, i.requestId);
+    case "ownerTimeLock": return p.ownerTimeLock(u, i.businessId, i.seconds, i.reason);
+    case "faucet": return p.faucet(u, i.businessId);
+    case "updateTeam": return p.updateTeam(u, i.businessId, { members: i.members, agents: i.agents });
+    case "revoke": return p.revoke(u, i.businessId, i.kind, i.id);
+    case "rotateAgentKey": return p.rotateAgentKey(u, i.businessId, i.id);
+  }
+}
 
 const INPUT = {
   requestPayment: z.object({ to: str, token: str, amount, ref: str.optional(), reason: z.string().max(500).optional(), idempotencyKey: str.optional() }),
@@ -55,7 +133,7 @@ function run(o: Orchestrator, action: Action, actor: Actor, i: any) {
   }
 }
 
-export function createOrchestratorServer(o: Orchestrator, secret: string): Server {
+export function createOrchestratorServer(o: Orchestrator, secret: string, portal?: Portal): Server {
   if (!secret || secret.length < 32) throw new Error("ORCHESTRATOR_SHARED_SECRET must be at least 32 chars");
   return createServer(async (req, res) => {
     const send = (code: number, body: unknown) => {
@@ -63,9 +141,38 @@ export function createOrchestratorServer(o: Orchestrator, secret: string): Serve
       res.end(toWire(body));
     };
     if (req.method === "GET" && req.url === "/health") return send(200, { ok: true });
+    const pm = req.method === "POST" && /^\/portal\/([A-Za-z]+)$/.exec(req.url ?? "");
+    if (pm) return handlePortal(pm[1] as PortalAction);
     const m = req.method === "POST" && /^\/v1\/([A-Za-z]+)$/.exec(req.url ?? "");
     const action = m && (m[1] as Action);
     if (!action || !(action in INPUT)) return send(404, { error: "not found" });
+
+    async function handlePortal(action: PortalAction) {
+      if (!portal || !(action in PORTAL)) return send(404, { error: "not found" });
+      let body = "";
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 131_072) return send(413, { error: "too large" });
+      }
+      if (!verifyBody(secret, body, req.headers[AUTH_HEADER] as string | undefined)) return send(401, { error: "unauthorized" });
+      let user: PortalUser, input: unknown;
+      try {
+        const { user: u, ...rest } = fromWire<{ user: unknown }>(body);
+        user = UserSchema.parse(u) as PortalUser;
+        input = rest;
+      } catch {
+        return send(400, { error: "bad request" });
+      }
+      const parsed = PORTAL[action].safeParse(input);
+      if (!parsed.success) return send(400, { error: "bad request", issues: parsed.error.issues.map((x) => `${x.path.join(".")}: ${x.message}`) });
+      try {
+        return send(200, await runPortal(portal, action, user, parsed.data));
+      } catch (e) {
+        if (e instanceof Rejected) return send(422, { error: e.code, reason: e.message });
+        console.error(`portal ${action} failed:`, (e as Error).message);
+        return send(500, { error: "internal", reason: (e as Error).message.slice(0, 300) });
+      }
+    }
 
     let body = "";
     for await (const chunk of req) {

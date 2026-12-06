@@ -48,7 +48,12 @@ export type Actor =
   | { kind: "slack"; teamId: string; userId: string }
   | { kind: "agent"; apiKey: string }
   /** The portal, after it verified the owner's passkey session for this business. */
-  | { kind: "owner"; businessId: string };
+  | { kind: "owner"; businessId: string }
+  /**
+   * The portal, after it verified a Privy access token. The owner of the business (by Privy user id) or a member
+   * (by Privy user id, or by the email the owner invited them with). The portal's server checked the token.
+   */
+  | { kind: "privy"; businessId: string; userId: string; email?: string };
 
 export interface OrchestratorDeps {
   sql: db.Sql;
@@ -79,12 +84,19 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     } else if (actor.kind === "agent") {
       principal = await db.agentByApiKey(sql, actor.apiKey);
       if (principal) business = await db.businessById(sql, principal.business_id);
+    } else if (actor.kind === "privy") {
+      business = await db.businessById(sql, actor.businessId);
+      if (business) {
+        principal = await db.principalByPrivy(sql, business.id, actor.userId, actor.email);
+        if (principal) await db.linkMemberPrivy(sql, principal.id, actor.userId);
+      }
     } else {
       business = await db.businessById(sql, actor.businessId);
     }
+    const isOwner = actor.kind === "owner" || (actor.kind === "privy" && !!business && business.owner_privy_user_id === actor.userId);
     if (!business?.gov_account || !business.vault) throw new Rejected("NoBusiness", "this workspace has no treasury yet");
-    if (actor.kind !== "owner" && (!principal || principal.status !== "active")) throw new Rejected("NotAMember", "you are not set up on this treasury");
-    return { business, principal, gov: business.gov_account as Address, vault: business.vault as Address };
+    if (!isOwner && (!principal || principal.status !== "active")) throw new Rejected("NotAMember", "you are not set up on this treasury");
+    return { business, principal, isOwner, gov: business.gov_account as Address, vault: business.vault as Address };
   }
   type Ctx = Awaited<ReturnType<typeof resolve>>;
 
@@ -300,7 +312,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   async function ownerRequest<F extends OwnerFn>(actor: Actor, fn: F, args: VaultArgs<F>, reason?: string): Promise<{ request: db.RequestRow; tx: UnsignedTx }> {
     if (!(OWNER_FNS as readonly string[]).includes(fn)) throw new Rejected("NotOwnerFn", `${fn} is not an owner action`);
     const ctx = await resolve(actor);
-    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner (passkey) changes settings");
+    if (!ctx.isOwner) throw new Rejected("MissingRole", "only the owner (passkey) changes settings");
     const { key } = await newKey(ctx);
     const request = await record(ctx, { name: "owner", address: ctx.business.owner_wallet }, { businessId: ctx.business.id, requestKey: key, fn, requester: ctx.business.owner_wallet }, { reason, details: { args: args as unknown as Record<string, unknown> } });
     return { request, tx: unsignedRequest(ctx.gov, vaultCall(ctx.vault, fn as VaultFn, args as any)) };
@@ -322,7 +334,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   /** After the time lock: the owner's approveTimeLockExecution (payLarge, setters, unpause). The Indexer marks the outcome. */
   async function releaseTx(actor: Actor, requestId: string): Promise<UnsignedTx> {
     const ctx = await resolve(actor);
-    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner releases");
+    if (!ctx.isOwner) throw new Rejected("MissingRole", "only the owner releases");
     const req = await pendingOf(ctx, requestId);
     if (req.release_at && req.release_at.getTime() > Date.now()) throw new Rejected("BeforeReleaseTime", `the veto window ends ${req.release_at.toISOString()}`);
     const rec = await new GuardController(client as any, undefined, ctx.gov, CHAIN).getTransaction(req.blox_tx_id, ctx.business.owner_wallet as Address);
@@ -332,7 +344,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   /** Owner cancels one of their own pending time-locked requests (a setter they changed their mind on). */
   async function ownerCancelTx(actor: Actor, requestId: string): Promise<UnsignedTx> {
     const ctx = await resolve(actor);
-    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner");
+    if (!ctx.isOwner) throw new Rejected("MissingRole", "only the owner");
     const req = await pendingOf(ctx, requestId);
     return unsignedCancel(ctx.gov, req.blox_tx_id);
   }
@@ -344,7 +356,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
    */
   async function timeLockChange(actor: Actor, seconds: bigint, reason?: string) {
     const ctx = await resolve(actor);
-    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner changes the time lock");
+    if (!ctx.isOwner) throw new Rejected("MissingRole", "only the owner changes the time lock");
     try {
       checkTimeLock(seconds);
     } catch {
@@ -368,7 +380,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
   /** Step 2: the portal returns the passkey signature; we check it recovers to the owner and hand it to the Relayer. */
   async function timeLockSubmit(actor: Actor, requestId: string, signature: Hex): Promise<Accepted> {
     const ctx = await resolve(actor);
-    if (actor.kind !== "owner") throw new Rejected("MissingRole", "only the owner changes the time lock");
+    if (!ctx.isOwner) throw new Rejected("MissingRole", "only the owner changes the time lock");
     const req = await db.requestById(sql, requestId);
     if (!req || req.business_id !== ctx.business.id || req.fn !== "setTimeLock") throw new Rejected("UnknownRequest", "no such time-lock change");
     if (req.status !== "NEW") throw new Rejected("NotPending", `request is ${req.status.toLowerCase()}`);
@@ -412,6 +424,7 @@ export function createOrchestrator(deps: OrchestratorDeps) {
               agentSwap: fromUnits(t, policy.agentSwapCap),
             },
             leftToday: Object.fromEntries(BUCKETS.map((b, i) => [b.name, left(policy[b.limit] as bigint, spent[i])])) as Record<(typeof BUCKETS)[number]["name"], string>,
+            dailyLimit: Object.fromEntries(BUCKETS.map((b) => [b.name, fromUnits(t, policy[b.limit] as bigint)])) as Record<(typeof BUCKETS)[number]["name"], string>,
           };
         }),
       ),
@@ -420,17 +433,24 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const suppliers = await Promise.all(
       (await db.listSuppliers(sql, ctx.business.id)).map(async (s) => {
         const monthLeft: Record<string, string> = {};
+        const monthCap: Record<string, string> = {};
         if (s.auto_pay)
           for (const t of tokens) {
             const [cap, used] = await Promise.all([r.autoPayMonthlyCap(s.address as Address, t), r.autoPaidThisMonth(s.address as Address, t)]);
-            if (cap > 0n) monthLeft[t] = fromUnits(t, cap > used ? cap - used : 0n);
+            if (cap > 0n) {
+              monthLeft[t] = fromUnits(t, cap > used ? cap - used : 0n);
+              monthCap[t] = fromUnits(t, cap);
+            }
           }
-        return { name: s.name, address: s.address, autoPay: s.auto_pay, monthLeft };
+        return { name: s.name, address: s.address, autoPay: s.auto_pay, monthLeft, monthCap };
       }),
     );
     const pending = (await db.openRequests(sql, ctx.business.id)).map(describe);
     const swapGuard = await guardView(ctx);
-    return { business: ctx.business.slug, vault: ctx.vault, paused, autoPayEnabled, timeLock: { seconds: timeLock, text: formatTimeLock(timeLock) }, tokens: rows, suppliers, swapGuard, pending };
+    // USD per whole token: stables are $1 on testnet, ETH from the hook's Chainlink read (18-dec USD).
+    const ethUsd = Number((await guardReader(client).usdValue(TOKENS.ETH, 10n ** 18n).catch(() => 0n)) / 10n ** 12n) / 1e6;
+    const prices = { USDC: 1, OpenUSD: 1, ETH: ethUsd };
+    return { business: ctx.business.slug, vault: ctx.vault, gov: ctx.gov, role: ctx.isOwner ? "owner" : "member", roles: ctx.principal?.roles ?? [], prices, paused, autoPayEnabled, timeLock: { seconds: timeLock, text: formatTimeLock(timeLock) }, tokens: rows, suppliers, swapGuard, pending };
   }
 
   /**
