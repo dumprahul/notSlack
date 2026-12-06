@@ -121,7 +121,8 @@ export type RequestStatus =
   | "NEW" | "APPROVING" | "COMPLETED" | "FAILED" | "CANCELLED" | "TIMELOCK";
 
 export type RequestFn =
-  | "pay" | "payLarge" | "agentPay" | "agentAutoPay" | "swap" | "agentSwap";
+  | "pay" | "payLarge" | "agentPay" | "agentAutoPay" | "swap" | "agentSwap"
+  | "pause" | "unpause" | "setTokenPolicy" | "setRecipient" | "setAutoPay" | "setPool" | "setSwapParams" | "setTimeLock";
 
 export type TreasuryRequest = {
   id: string;
@@ -136,6 +137,10 @@ export type TreasuryRequest = {
   releaseAt?: string; // for TIMELOCK
   deadline?: string;
   error?: string;
+  /** Backend request id (live data). */
+  uuid?: string;
+  /** The backend row as received (live data). */
+  raw?: import("./portal").RawRequest;
 };
 
 export const REQUESTS: TreasuryRequest[] = [
@@ -154,6 +159,10 @@ export type Member = {
   address: string;
   roles: string[];
   status: "active" | "revoked";
+  /** Sign-in email (Privy); members are invited by email. */
+  email?: string;
+  kind?: "member" | "agent";
+  id?: string;
 };
 
 export const MEMBERS: Member[] = [

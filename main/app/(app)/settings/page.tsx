@@ -2,11 +2,70 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePrivy } from "@privy-io/react-auth";
 import { AppTopbar } from "../../components/app/AppTopbar";
-import { BUSINESS } from "../../lib/treasury-data";
-import { useConfigured, setConfigured } from "../../lib/config-state";
-import { SlidersHorizontal, ArrowRight, LogOut, Bell, Globe, RotateCcw } from "lucide-react";
+import { usePortal, short } from "../../lib/portal";
+import { SlidersHorizontal, ArrowRight, LogOut, Bell, Globe, PauseCircle, PlayCircle, Hourglass, Loader2 } from "lucide-react";
+
+/** Pause (any guardian, instant) / unpause (owner, behind the time lock) and the time lock itself (owner, instant). */
+function TreasuryControls() {
+  const { live, overview, business, isOwner, act } = usePortal();
+  const [busy, setBusy] = useState<string>();
+  const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
+  const [days, setDays] = useState<string>("");
+  if (!live || !overview) return null;
+  const guardian = business?.roles.includes("GUARDIAN");
+  const run = async (what: string, action: string, body: Record<string, unknown>) => {
+    setBusy(what);
+    setMsg(undefined);
+    try {
+      const r = await act<{ next?: string }>(action, body);
+      setMsg({ ok: true, text: r.next ?? "done" });
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const current = Number(overview.timeLock.seconds) / 86_400;
+  return (
+    <Card>
+      <div className="border-b border-hairline px-5 py-4">
+        <h2 className="text-[16px] font-semibold text-ink">Treasury controls</h2>
+        <p className="mt-1 text-[13px] text-ink-muted">Enforced by the vault. Owner actions are signed by your Privy wallet.</p>
+      </div>
+      <PrefRow
+        icon={overview.paused ? <PlayCircle className="h-4 w-4" /> : <PauseCircle className="h-4 w-4" />}
+        label={overview.paused ? "Vault is paused" : "Emergency pause"}
+        hint={overview.paused ? "Unpausing is an owner change that waits the veto window." : "Any guardian freezes every payment and swap at once."}
+      >
+        {overview.paused ? (
+          <button disabled={!isOwner || !!busy} onClick={() => run("u", "ownerChange", { change: { op: "unpause", reason: "Unpause from the portal" } })} className="flex items-center gap-1.5 rounded-lg border border-hairline px-3 py-1.5 text-[13px] text-ink hover:border-ink disabled:opacity-40">
+            {busy === "u" && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Request unpause
+          </button>
+        ) : (
+          <button disabled={!guardian || !!busy} title={guardian ? "" : "Needs the Guardian role"} onClick={() => confirm("Pause all payments and swaps now?") && run("p", "pause", { reason: "Paused from the portal" })} className="flex items-center gap-1.5 rounded-lg border border-[#b91c1c]/40 px-3 py-1.5 text-[13px] text-[#b91c1c] hover:bg-[#fdeaea] disabled:opacity-40">
+            {busy === "p" && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Pause vault
+          </button>
+        )}
+      </PrefRow>
+      <PrefRow icon={<Hourglass className="h-4 w-4" />} label={`Time lock · ${overview.timeLock.text}`} hint="One veto window for large payments and rule changes. Applies to new requests; shortening alerts everyone.">
+        {isOwner ? (
+          <span className="flex items-center gap-2">
+            <input inputMode="numeric" placeholder={String(current)} value={days} onChange={(e) => setDays(e.target.value.replace(/[^\d]/g, ""))} className="w-14 rounded-lg border border-hairline px-2 py-1.5 text-right text-[13px] outline-none focus:border-indigo" />
+            <span className="text-[12px] text-ink-muted">days</span>
+            <button disabled={!days || !!busy} onClick={() => run("t", "ownerTimeLock", { seconds: Number(days) * 86_400, reason: "Changed in the portal" })} className="flex items-center gap-1.5 rounded-lg border border-hairline px-3 py-1.5 text-[13px] text-ink hover:border-ink disabled:opacity-40">
+              {busy === "t" && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Sign
+            </button>
+          </span>
+        ) : (
+          <span className="text-[12px] text-ink-subtle">Owner only</span>
+        )}
+      </PrefRow>
+      {msg && <p className={`px-5 pb-4 text-[12.5px] ${msg.ok ? "text-[#15803d]" : "text-[#b91c1c]"}`}>{msg.text}</p>}
+    </Card>
+  );
+}
 
 function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return <section className={`rounded-xl border border-hairline bg-white ${className}`}>{children}</section>;
@@ -43,8 +102,8 @@ function PrefRow({ icon, label, hint, children }: { icon: React.ReactNode; label
 }
 
 export default function SettingsPage() {
-  const router = useRouter();
-  const configured = useConfigured();
+  const { logout } = usePrivy();
+  const { user, business, isOwner } = usePortal();
   const [notify, setNotify] = useState({ approvals: true, veto: true, agentFyi: false, digest: true });
 
   return (
@@ -68,20 +127,21 @@ export default function SettingsPage() {
           <ArrowRight className="h-4 w-4 text-ink-subtle transition-transform group-hover:translate-x-0.5 group-hover:text-indigo" />
         </Link>
 
+        <TreasuryControls />
+
         {/* profile */}
         <Card>
           <div className="border-b border-hairline px-5 py-4">
             <h2 className="text-[16px] font-semibold text-ink">Your profile</h2>
-            <p className="mt-1 text-[13px] text-ink-muted">How you appear to your team. Your wallet is set by passkey login.</p>
+            <p className="mt-1 text-[13px] text-ink-muted">Your sign-in and the wallet Privy created for you.</p>
           </div>
           <div className="flex items-center gap-4 px-5 py-4">
-            <span className="grid h-14 w-14 place-items-center rounded-full bg-indigo text-[20px] font-bold text-white">A</span>
+            <span className="grid h-14 w-14 place-items-center rounded-full bg-indigo text-[20px] font-bold text-white">{(user?.email?.[0] ?? "?").toUpperCase()}</span>
             <div className="flex-1">
-              <input
-                defaultValue="Arjun"
-                className="w-full max-w-xs rounded-lg border border-hairline bg-white px-3 py-1.5 text-[13px] text-ink outline-none focus:border-indigo"
-              />
-              <p className="mt-1.5 font-mono text-[11px] text-ink-subtle">Owner · {BUSINESS.gov}</p>
+              <p className="text-[14px] font-medium text-ink">{user?.email ?? "No email linked"}</p>
+              <p className="mt-1.5 font-mono text-[11px] text-ink-subtle">
+                {isOwner ? "Owner" : (business?.roles.join(" · ") ?? "Member")} · wallet {short(user?.wallet) || "being created"}
+              </p>
             </div>
           </div>
         </Card>
@@ -125,39 +185,14 @@ export default function SettingsPage() {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-[15px] font-semibold text-ink">Session</h2>
-              <p className="mt-1 text-[13px] text-ink-muted">Signed in with passkey on this device.</p>
+              <p className="mt-1 text-[13px] text-ink-muted">Signed in with Privy on this device.</p>
             </div>
-            <button className="flex items-center gap-1.5 rounded-lg border border-hairline px-3.5 py-2 text-[13px] text-ink-muted hover:border-[#b91c1c]/40 hover:text-[#b91c1c]">
+            <button onClick={() => void logout()} className="flex items-center gap-1.5 rounded-lg border border-hairline px-3.5 py-2 text-[13px] text-ink-muted hover:border-[#b91c1c]/40 hover:text-[#b91c1c]">
               <LogOut className="h-3.5 w-3.5" /> Sign out
             </button>
           </div>
         </Card>
 
-        {/* demo-only: return to the unconfigured first-run state */}
-        <Card className="border-dashed p-5">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h2 className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
-                <RotateCcw className="h-4 w-4 text-ink-subtle" /> Reset demo
-              </h2>
-              <p className="mt-1 text-[13px] text-ink-muted">
-                {configured
-                  ? "Clear the configured state and return the business to first-run onboarding."
-                  : "Business is currently unconfigured — open Configurations to run the setup wizard."}
-              </p>
-            </div>
-            <button
-              onClick={() => {
-                setConfigured(false);
-                router.push("/configure");
-              }}
-              disabled={!configured}
-              className="shrink-0 rounded-lg border border-hairline px-3.5 py-2 font-mono text-[12px] uppercase tracking-wide text-ink hover:border-ink disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Reset to onboarding
-            </button>
-          </div>
-        </Card>
       </div>
     </>
   );

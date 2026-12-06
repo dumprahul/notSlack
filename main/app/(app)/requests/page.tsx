@@ -2,7 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { AppTopbar } from "../../components/app/AppTopbar";
-import { REQUESTS, type TreasuryRequest, type RequestStatus } from "../../lib/treasury-data";
+import { type TreasuryRequest, type RequestStatus } from "../../lib/treasury-data";
+import { usePortal } from "../../lib/portal";
+import { NotLive } from "../../components/app/NotLive";
+import { NewRequestButton } from "../../components/app/NewRequest";
 import {
   CheckCircle2,
   Clock,
@@ -11,9 +14,78 @@ import {
   Check,
   X,
   Ban,
-  Filter,
   ArrowUpDown,
+  Loader2,
+  Unlock,
 } from "lucide-react";
+
+const OWNER_FNS = new Set(["setTokenPolicy", "setRecipient", "setAutoPay", "setPool", "setSwapParams", "unpause"]);
+
+/** Approve / reject / veto / release / cancel: real calls; the vault and the member's roles decide. */
+function Actions({ r }: { r: TreasuryRequest }) {
+  const { act, business, isOwner } = usePortal();
+  const [busy, setBusy] = useState<string>();
+  const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
+  const roles = business?.roles ?? [];
+  const run = async (what: string, action: string, body: Record<string, unknown>) => {
+    setBusy(what);
+    setMsg(undefined);
+    try {
+      const out = await act<{ next?: string }>(action, body);
+      setMsg({ ok: true, text: out.next ?? "done" });
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const id = r.uuid;
+  if (!id) return <span className="text-ink-subtle">—</span>;
+  const pending = r.status === "APPROVING" || r.status === "NEW";
+  const timelock = r.status === "TIMELOCK";
+  const ready = !!r.releaseAt && new Date(r.releaseAt).getTime() <= Date.now();
+  const spin = (w: string, icon: React.ReactNode) => (busy === w ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : icon);
+  let buttons: React.ReactNode = null;
+  if (pending && r.status === "APPROVING" && roles.includes("FAST_APPROVER"))
+    buttons = (
+      <span className="flex gap-1.5">
+        <button aria-label="Approve" title="Approve" disabled={!!busy} onClick={() => run("a", "approve", { requestId: id })} className="grid h-7 w-7 place-items-center rounded-md bg-[#15803d] text-white hover:opacity-90 disabled:opacity-50">
+          {spin("a", <Check className="h-3.5 w-3.5" />)}
+        </button>
+        <button aria-label="Reject" title="Reject" disabled={!!busy} onClick={() => run("r", "reject", { requestId: id })} className="grid h-7 w-7 place-items-center rounded-md border border-hairline-strong text-ink-muted hover:bg-black/5 disabled:opacity-50">
+          {spin("r", <X className="h-3.5 w-3.5" />)}
+        </button>
+      </span>
+    );
+  else if (timelock)
+    buttons = (
+      <span className="flex flex-wrap gap-1.5">
+        {roles.includes("VETOER") && !OWNER_FNS.has(r.fn) && (
+          <button disabled={!!busy} onClick={() => run("v", "veto", { requestId: id })} className="flex items-center gap-1 rounded-md border border-[#b91c1c]/40 px-2 py-1 font-mono text-[11px] text-[#b91c1c] hover:bg-[#fdeaea] disabled:opacity-50">
+            {spin("v", <Ban className="h-3 w-3" />)} Veto
+          </button>
+        )}
+        {isOwner && (
+          <button disabled={!!busy || !ready} title={ready ? "Release now" : "Available when the veto window ends"} onClick={() => run("l", "ownerRelease", { requestId: id })} className="flex items-center gap-1 rounded-md border border-indigo/40 px-2 py-1 font-mono text-[11px] text-indigo hover:bg-indigo/5 disabled:opacity-40">
+            {spin("l", <Unlock className="h-3 w-3" />)} Release
+          </button>
+        )}
+        {isOwner && OWNER_FNS.has(r.fn) && (
+          <button disabled={!!busy} onClick={() => run("c", "ownerCancel", { requestId: id })} className="flex items-center gap-1 rounded-md border border-hairline-strong px-2 py-1 font-mono text-[11px] text-ink-muted hover:bg-black/5 disabled:opacity-50">
+            {spin("c", <X className="h-3 w-3" />)} Cancel
+          </button>
+        )}
+      </span>
+    );
+  else if (r.error) buttons = <span className="font-mono text-[11px] text-[#b91c1c]">{r.error}</span>;
+  else if (pending) buttons = <span className="font-mono text-[11px] text-ink-subtle">waiting</span>;
+  return (
+    <span className="flex flex-col gap-1">
+      {buttons ?? <span className="text-ink-subtle">—</span>}
+      {msg && <span className={`max-w-[220px] text-[11px] ${msg.ok ? "text-[#15803d]" : "text-[#b91c1c]"}`}>{msg.text}</span>}
+    </span>
+  );
+}
 
 const STATUS_STYLE: Record<RequestStatus, { bg: string; fg: string; label: string; icon: React.ReactNode }> = {
   COMPLETED: { bg: "#e7f6ec", fg: "#15803d", label: "Completed", icon: <CheckCircle2 className="h-3 w-3" /> },
@@ -61,8 +133,10 @@ const FILTERS = ["All", "Pending", "Time lock", "Completed", "Failed"] as const;
 
 export default function RequestsPage() {
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("All");
+  const [newestFirst, setNewestFirst] = useState(true);
+  const { live, requests } = usePortal();
 
-  const rows = REQUESTS.filter((r) => {
+  const rows = requests.filter((r) => {
     if (filter === "All") return true;
     if (filter === "Pending") return r.status === "APPROVING" || r.status === "NEW";
     if (filter === "Time lock") return r.status === "TIMELOCK";
@@ -70,10 +144,18 @@ export default function RequestsPage() {
     if (filter === "Failed") return r.status === "FAILED" || r.status === "CANCELLED";
     return true;
   });
+  if (!newestFirst) rows.reverse();
+  if (!live)
+    return (
+      <>
+        <AppTopbar greeting="Requests" />
+        <NotLive />
+      </>
+    );
 
   return (
     <>
-      <AppTopbar greeting="Requests" />
+      <AppTopbar greeting="Requests" action={<NewRequestButton label="New request" />} />
       <div className="p-5 md:p-8">
         {/* filter + sort bar */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -95,11 +177,8 @@ export default function RequestsPage() {
             ))}
           </div>
           <div className="flex gap-1.5">
-            <button className="flex items-center gap-1.5 rounded-lg border border-hairline bg-white px-3 py-1.5 font-mono text-[12px] text-ink-muted hover:border-hairline-strong">
-              <Filter className="h-3.5 w-3.5" /> Filter
-            </button>
-            <button className="flex items-center gap-1.5 rounded-lg border border-hairline bg-white px-3 py-1.5 font-mono text-[12px] text-ink-muted hover:border-hairline-strong">
-              <ArrowUpDown className="h-3.5 w-3.5" /> Sort
+            <button onClick={() => setNewestFirst((v) => !v)} className="flex items-center gap-1.5 rounded-lg border border-hairline bg-white px-3 py-1.5 font-mono text-[12px] text-ink-muted hover:border-hairline-strong">
+              <ArrowUpDown className="h-3.5 w-3.5" /> {newestFirst ? "Newest first" : "Oldest first"}
             </button>
           </div>
         </div>
@@ -122,7 +201,6 @@ export default function RequestsPage() {
               </thead>
               <tbody>
                 {rows.map((r: TreasuryRequest) => {
-                  const pending = r.status === "APPROVING" || r.status === "NEW";
                   const timelock = r.status === "TIMELOCK";
                   return (
                     <tr key={r.id} className="border-b border-hairline/70 hover:bg-black/[0.02]">
@@ -140,26 +218,7 @@ export default function RequestsPage() {
                       <td className="px-4 py-3 text-ink-muted">{r.requester}</td>
                       <td className="px-4 py-3"><StatusChip status={r.status} /></td>
                       <td className="px-4 py-3"><Countdown releaseAt={timelock ? r.releaseAt : undefined} /></td>
-                      <td className="px-4 py-3">
-                        {pending ? (
-                          <span className="flex gap-1.5">
-                            <button aria-label="Approve" className="grid h-7 w-7 place-items-center rounded-md bg-[#15803d] text-white hover:opacity-90">
-                              <Check className="h-3.5 w-3.5" />
-                            </button>
-                            <button aria-label="Reject" className="grid h-7 w-7 place-items-center rounded-md border border-hairline-strong text-ink-muted hover:bg-black/5">
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </span>
-                        ) : timelock ? (
-                          <button className="flex items-center gap-1 rounded-md border border-[#b91c1c]/40 px-2 py-1 font-mono text-[11px] text-[#b91c1c] hover:bg-[#fdeaea]">
-                            <Ban className="h-3 w-3" /> Veto
-                          </button>
-                        ) : r.error ? (
-                          <span className="font-mono text-[11px] text-[#b91c1c]">{r.error}</span>
-                        ) : (
-                          <span className="text-ink-subtle">—</span>
-                        )}
-                      </td>
+                      <td className="px-4 py-3"><Actions r={r} /></td>
                     </tr>
                   );
                 })}

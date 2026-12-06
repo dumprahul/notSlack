@@ -14,7 +14,10 @@ import {
   ShieldCheck,
   ChevronDown,
 } from "lucide-react";
-import { BUSINESS } from "../../lib/treasury-data";
+import { usePrivy } from "@privy-io/react-auth";
+import { useState } from "react";
+import { LogOut, Plus } from "lucide-react";
+import { usePortal, short } from "../../lib/portal";
 
 const NAV = [
   { href: "/configure", label: "Configurations", icon: SlidersHorizontal },
@@ -29,6 +32,12 @@ const NAV = [
 
 export function AppSidebar() {
   const pathname = usePathname();
+  const { logout } = usePrivy();
+  const { business, businesses, selectBusiness, user, overview, live, isOwner } = usePortal();
+  const [open, setOpen] = useState(false);
+  const name = business?.name ?? "No business yet";
+  const initials = name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+  const who = user?.email ?? short(user?.wallet) ?? "Signed in";
   return (
     <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-hairline bg-[#faf9f8] md:flex">
       {/* wordmark */}
@@ -45,18 +54,48 @@ export function AppSidebar() {
       </div>
 
       {/* business switcher */}
-      <button className="mx-3 mb-3 flex items-center justify-between rounded-lg border border-hairline bg-white px-2.5 py-2 text-left hover:border-hairline-strong">
-        <span className="flex items-center gap-2">
-          <span className="grid h-6 w-6 place-items-center rounded bg-indigo/10 text-[11px] font-bold text-indigo">
-            NL
+      <div className="relative mx-3 mb-3">
+        <button
+          onClick={() => setOpen((o) => !o)}
+          className="flex w-full items-center justify-between rounded-lg border border-hairline bg-white px-2.5 py-2 text-left hover:border-hairline-strong"
+        >
+          <span className="flex items-center gap-2">
+            <span className="grid h-6 w-6 place-items-center rounded bg-indigo/10 text-[11px] font-bold text-indigo">{initials}</span>
+            <span className="flex flex-col leading-tight">
+              <span className="text-[13px] font-medium text-ink">{name}</span>
+              <span className="font-mono text-[10px] text-ink-subtle">{business?.slug ?? "run the setup wizard"}</span>
+            </span>
           </span>
-          <span className="flex flex-col leading-tight">
-            <span className="text-[13px] font-medium text-ink">{BUSINESS.name}</span>
-            <span className="font-mono text-[10px] text-ink-subtle">{BUSINESS.slug}</span>
-          </span>
-        </span>
-        <ChevronDown className="h-3.5 w-3.5 text-ink-subtle" />
-      </button>
+          <ChevronDown className="h-3.5 w-3.5 text-ink-subtle" />
+        </button>
+        {open && (
+          <div className="absolute left-0 right-0 top-full z-40 mt-1 overflow-hidden rounded-lg border border-hairline bg-white shadow-lg">
+            {businesses.map((b) => (
+              <button
+                key={b.id}
+                onClick={() => {
+                  selectBusiness(b.id);
+                  setOpen(false);
+                }}
+                className={`flex w-full items-center justify-between px-3 py-2 text-left text-[13px] hover:bg-black/[0.04] ${b.id === business?.id ? "font-medium text-ink" : "text-ink-muted"}`}
+              >
+                <span>{b.name}</span>
+                <span className="font-mono text-[10px] uppercase text-ink-subtle">{b.live ? b.role : b.onboarding}</span>
+              </button>
+            ))}
+            <Link
+              href="/configure?new=1"
+              onClick={() => {
+                selectBusiness(null);
+                setOpen(false);
+              }}
+              className="flex items-center gap-1.5 border-t border-hairline px-3 py-2 text-[13px] text-indigo hover:bg-black/[0.04]"
+            >
+              <Plus className="h-3.5 w-3.5" /> New business
+            </Link>
+          </div>
+        )}
+      </div>
 
       <nav className="flex-1 px-3">
         {NAV.map((item) => {
@@ -82,25 +121,27 @@ export function AppSidebar() {
       {/* vault status card */}
       <div className="mx-3 mb-3 rounded-lg border border-hairline bg-white p-3">
         <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
-          <ShieldCheck className="h-3.5 w-3.5 text-[#15803d]" /> Vault active
+          <ShieldCheck className={`h-3.5 w-3.5 ${overview?.paused ? "text-[#b91c1c]" : live ? "text-[#15803d]" : "text-ink-subtle"}`} />
+          {overview?.paused ? "Vault paused" : live ? "Vault active" : business?.onboarding === "running" ? "Setting up…" : "Not set up yet"}
         </span>
-        <p className="mt-1 font-mono text-[10px] leading-relaxed text-ink-subtle">
-          0xGov {BUSINESS.gov}
-        </p>
-        <p className="font-mono text-[10px] text-ink-subtle">
-          Time lock · 24h
-        </p>
+        {business?.gov && <p className="mt-1 font-mono text-[10px] leading-relaxed text-ink-subtle">0xGov {short(business.gov)}</p>}
+        {overview && <p className="font-mono text-[10px] text-ink-subtle">Time lock · {overview.timeLock.text}</p>}
       </div>
 
       {/* user chip */}
       <div className="flex items-center gap-2.5 border-t border-hairline px-4 py-3">
-        <span className="grid h-7 w-7 place-items-center rounded-full bg-indigo text-[12px] font-bold text-white">
-          A
+        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-indigo text-[12px] font-bold text-white">
+          {(who[0] ?? "?").toUpperCase()}
         </span>
-        <span className="flex flex-col leading-tight">
-          <span className="text-[13px] font-medium text-ink">Arjun</span>
-          <span className="font-mono text-[10px] text-ink-subtle">Owner</span>
+        <span className="flex min-w-0 flex-1 flex-col leading-tight">
+          <span className="truncate text-[13px] font-medium text-ink">{who}</span>
+          <span className="font-mono text-[10px] text-ink-subtle">
+            {isOwner ? "Owner" : business ? (business.roles.join(" · ") || "Member") : "No business"}
+          </span>
         </span>
+        <button aria-label="Sign out" title="Sign out" onClick={() => void logout()} className="grid h-7 w-7 place-items-center rounded-md text-ink-subtle hover:bg-black/[0.05] hover:text-ink">
+          <LogOut className="h-3.5 w-3.5" />
+        </button>
       </div>
     </aside>
   );
