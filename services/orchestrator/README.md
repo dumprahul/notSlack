@@ -18,6 +18,9 @@ actor → business + principal (active, role) → token/amount/supplier → vaul
 | Owner (passkey) | change the time lock | Bloxchain `TIMELOCK_UPDATE` | `timeLockChange` → digest to sign → `timeLockSubmit` → Relayer; instant |
 
 Swaps use the **TreasuryGuardHook pool** for the pair when the vault allows it (`allowedPool` for staff, `agentPool` for agents). If not, they use the plain pool, which is the case for vaults from the V1 factory. The hook's refusals come back as named reasons: `PriceDeviation`, `SwapTooLarge`, `AgentCooldown`.
+- **At approval** a staff swap is simulated again. If the pool drifted since the request, the approver gets `PriceDeviation` or `BelowOracleFloor` and the request stays PENDING; approve again after a rebalance.
+- **`overview.swapGuard`** (for `get_policy`, the portal and Slack): the hook's limits, each guarded pool's live deviation from Chainlink with `tradable`, staff/agent allowed, and `agentReadyIn` seconds.
+- **After the swap** the Indexer stores the hook's `GuardedSwap` result on the request (`details.amountOut`, `details.tickAfter`).
 
 **Time lock.** Each business picks its own at onboarding (`onboardBusiness({ timeLockSec })`, 1 to 90 days, default 24h). It is a single delay for the whole account: every delayed path (payLarge, setters, unpause, ownership transfer) uses it.
 - The orchestrator reads it from chain on every request. A payLarge deadline is lock + 48h, so the owner always has two days to release.

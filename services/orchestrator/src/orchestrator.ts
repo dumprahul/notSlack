@@ -21,6 +21,9 @@ import {
   timeLockUpdateCall,
   TOKENS,
   formatTimeLock,
+  guardReader,
+  isGuardedPool,
+  POOLS,
   requestId as toRequestId,
   settle,
   unsignedCancel,
@@ -231,9 +234,24 @@ export function createOrchestrator(deps: OrchestratorDeps) {
     const req = await pendingOf(ctx, requestId);
     if (!APPROVABLE.has(req.fn)) throw new Rejected("NotApprovable", `${req.fn} is not approved this way`);
     if (req.requester.toLowerCase() === p.address.toLowerCase()) throw new Rejected("SelfApproval", "you can't approve your own request");
+    if (req.fn === "swap") await repreflightSwap(ctx, req);
     await db.audit(sql, { businessId: ctx.business.id, actor: p.name, action: "approve.clicked", source: "orchestrator", payload: { requestId, txId: req.blox_tx_id } });
     await deps.enqueue({ requestId, intent: { kind: "approve", gov: ctx.gov, signer: p.signer_ref, txId: req.blox_tx_id } });
     return { request: req, fn: req.fn, next: "approving" };
+  }
+
+  /**
+   * The approval executes the swap at today's pool price. Between request and approval the pool can drift past the
+   * guard hook's deviation limit or the adapter's oracle floor; re-simulate so the approver gets the reason now and
+   * the request stays PENDING (approve again after a rebalance) instead of a FAILED tx.
+   */
+  async function repreflightSwap(ctx: Ctx, req: db.RequestRow & { blox_tx_id: bigint }) {
+    const tIn = tokenSymbol(req.token ?? ""), tOut = tokenSymbol(req.token_out ?? "");
+    const d = req.details as { pool?: string; guarded?: boolean };
+    const pool = poolCandidates(tIn, tOut).find((c) => c.name === d.pool && c.guarded === (d.guarded ?? true));
+    if (!pool || req.amount === null || !req.deadline) return; // older rows without pool details: the chain decides
+    const deadline = BigInt(Math.floor(req.deadline.getTime() / 1000));
+    await preflight(client, ctx.gov, ctx.vault, "swap", [req.request_key as Hex, pool.key, pool.zeroForOne, req.amount, deadline]);
   }
 
   /** Reject (FAST_APPROVER) = signed cancel of a signed-path request. */
@@ -411,7 +429,36 @@ export function createOrchestrator(deps: OrchestratorDeps) {
       }),
     );
     const pending = (await db.openRequests(sql, ctx.business.id)).map(describe);
-    return { business: ctx.business.slug, vault: ctx.vault, paused, autoPayEnabled, timeLock: { seconds: timeLock, text: formatTimeLock(timeLock) }, tokens: rows, suppliers, pending };
+    const swapGuard = await guardView(ctx);
+    return { business: ctx.business.slug, vault: ctx.vault, paused, autoPayEnabled, timeLock: { seconds: timeLock, text: formatTimeLock(timeLock) }, tokens: rows, suppliers, swapGuard, pending };
+  }
+
+  /**
+   * TreasuryGuardHook as the vault sees it: the hook's fixed limits, each guarded pool's live distance from Chainlink
+   * (with whether staff / the agent may use it), and when the agent may swap again.
+   */
+  async function guardView(ctx: Ctx) {
+    const g = guardReader(client);
+    const vr = vaultReader(client, ctx.vault);
+    const [limits, agentReadyAt, pools] = await Promise.all([
+      g.limits(),
+      g.agentReadyAt(ctx.vault),
+      Promise.all(
+        Object.entries(POOLS).map(async ([name, key]) => {
+          const [deviationBps, staff, agent] = await Promise.all([g.deviationBps(key), vr.poolAllowed(key, false), vr.poolAllowed(key, true)]);
+          return { name, guarded: isGuardedPool(key), deviationBps, staffAllowed: staff, agentAllowed: agent };
+        }),
+      ),
+    ]);
+    const now = await chainNow();
+    return {
+      hook: limits.hook,
+      maxDeviationBps: limits.maxDeviationBps,
+      maxSwapUsd: (limits.maxSwapUsd / 10n ** 18n).toString(),
+      agentCooldownSec: Number(limits.agentCooldownSec),
+      agentReadyIn: agentReadyAt > now ? Number(agentReadyAt - now) : 0,
+      pools: pools.map((p) => ({ ...p, tradable: Math.abs(p.deviationBps) <= limits.maxDeviationBps })),
+    };
   }
 
   return { resolve, requestPayment, autoPay, swap, approve, reject, veto, pause, ownerRequest, trackOwnerTx, releaseTx, ownerCancelTx, timeLockChange, timeLockSubmit, overview };
