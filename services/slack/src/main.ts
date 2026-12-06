@@ -36,6 +36,7 @@ import { renderSwapCard } from "./cards/render.js";
 import { buildPayModal, readPaySubmission } from "./modals/pay-modal.js";
 import { buildSwapModal, readSwapSubmission } from "./modals/swap-modal.js";
 import { buildVetoModal, readVetoSubmission } from "./modals/veto-modal.js";
+import { runAgent } from "./agent/runner.js";
 
 // ---------------------------------------------------------------------------
 // Env checks
@@ -555,6 +556,93 @@ app.action("ns_pause_home", async ({ ack, body, client }) => {
   } catch (err) {
     console.error("pause from home failed:", err);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Natural language agent — @mention in channels and DMs
+// ---------------------------------------------------------------------------
+
+/**
+ * Handle a message through the NL agent and post the result back.
+ * `channelId` is where to reply, `userId` for ephemeral fallback.
+ * `threadTs` keeps the reply in-thread when already threaded.
+ */
+async function handleAgentMessage(
+  client: any,
+  act: Actor,
+  channelId: string,
+  threadTs: string | undefined,
+  userText: string
+) {
+  // Optimistically fetch context so Claude can answer balance/supplier questions
+  // without a redundant overview round-trip.
+  let context;
+  try {
+    context = await ns<OverviewData>("overview", act);
+  } catch {
+    // If overview fails (workspace not linked, etc.) we still try — Claude will
+    // call the overview tool itself if needed.
+  }
+
+  const result = await runAgent(userText, act, context);
+
+  if (!result.ok) {
+    await client.chat.postEphemeral({
+      channel: channelId,
+      user: act.userId,
+      text: `⚠️ ${result.error}`,
+    });
+    return;
+  }
+
+  // If the agent submitted a payment/swap, post the approval card too.
+  // The result text will mention it, but we also want the interactive card.
+  // For now we surface the text reply; card posting happens inside tool calls
+  // when invoked from slash commands. For NL we just show the text reply.
+  await client.chat.postMessage({
+    channel: channelId,
+    thread_ts: threadTs,
+    text: result.text,
+    mrkdwn: true,
+  });
+}
+
+// @mention in any channel
+app.event("app_mention", async ({ event, client }) => {
+  const e = event as any;
+  const teamId = e.team ?? "";
+  const userId = e.user ?? "";
+  const channelId = e.channel ?? "";
+  const threadTs: string | undefined = e.thread_ts ?? e.ts;
+
+  // Strip the bot mention prefix (<@BOTID> ...) from the message text
+  const rawText: string = e.text ?? "";
+  const userText = rawText.replace(/^<@[A-Z0-9]+>\s*/, "").trim();
+
+  if (!userText) return;
+
+  const act: Actor = { kind: "slack", teamId, userId };
+  await handleAgentMessage(client, act, channelId, threadTs, userText);
+});
+
+// Direct messages (the bot is a 1:1 DM partner)
+app.message(async ({ message, client }) => {
+  const m = message as any;
+  // Only handle plain user messages; skip bot messages, subtypes, etc.
+  if (m.subtype || m.bot_id) return;
+
+  const teamId = m.team ?? "";
+  const userId = m.user ?? "";
+  const channelId = m.channel ?? "";
+  const userText: string = m.text ?? "";
+
+  if (!userText.trim()) return;
+
+  // Only handle DMs (channel_type === "im")
+  if (m.channel_type !== "im") return;
+
+  const act: Actor = { kind: "slack", teamId, userId };
+  await handleAgentMessage(client, act, channelId, undefined, userText);
 });
 
 // ---------------------------------------------------------------------------
