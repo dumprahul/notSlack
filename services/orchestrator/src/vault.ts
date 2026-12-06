@@ -2,7 +2,7 @@
 // (eth_call with from = 0xGov). If the vault would revert, the request is refused with the vault's own
 // error name (AboveFastCap, DailyLimit, NotSupplier …) instead of burning gas and an approver's click.
 import { encodeFunctionData, type Address, type Hex } from "viem";
-import { BusinessTreasuryAbi, TOKENS, decodeRevert, type ReadClient, type TokenPolicy, type TokenSymbol, type VaultArgs, type VaultFn } from "@notslack/blox";
+import { BusinessTreasuryAbi, TOKENS, decodeRevert, poolId, type PoolKey, type ReadClient, type TokenPolicy, type TokenSymbol, type VaultArgs, type VaultFn } from "@notslack/blox";
 import { Rejected, reasonText } from "./errors.ts";
 
 export const KIND = { PAY: 0, AGENT: 1, AUTO: 2, SWAP: 3, AGENT_SWAP: 4 } as const;
@@ -19,6 +19,8 @@ export function vaultReader(client: ReadClient, vault: Address) {
     isSupplier: (a: Address) => read<boolean>("isSupplier", [a]),
     autoPayMonthlyCap: (a: Address, t: TokenSymbol) => read<bigint>("autoPayMonthlyCap", [a, TOKENS[t]]),
     invoicePaid: (ref: Hex) => read<boolean>("invoicePaid", [ref]),
+    /** Staff swaps use allowedPool, agent swaps agentPool. */
+    poolAllowed: (key: PoolKey, agent: boolean) => read<boolean>(agent ? "agentPool" : "allowedPool", [poolId(key)]),
     /** Auto-paid to `a` in the vault's current 30-day month (the period its monthly cap uses). */
     autoPaidThisMonth: async (a: Address, t: TokenSymbol) => {
       const month = (await client.getBlock()).timestamp / (30n * 86_400n);

@@ -38,7 +38,7 @@ import { fromWire, toWire } from "@notslack/shared";
 import type { RelayJob } from "@notslack/relayer";
 import { fromUnits, symbolOf, toUnits, tokenSymbol } from "./amounts.ts";
 import { Rejected } from "./errors.ts";
-import { APPROVABLE, VETOABLE, deadlineSec, pickPayFn, pickPool, type ActorKind } from "./policy.ts";
+import { APPROVABLE, VETOABLE, deadlineSec, pickPayFn, poolCandidates, type ActorKind } from "./policy.ts";
 import { KIND, preflight, vaultReader } from "./vault.ts";
 
 export type Actor =
@@ -198,14 +198,18 @@ export function createOrchestrator(deps: OrchestratorDeps) {
 
     const tIn = tokenSymbol(i.tokenIn), tOut = tokenSymbol(i.tokenOut);
     const amountIn = toUnits(tIn, i.amountIn);
-    const pool = pickPool(tIn, tOut);
     const fn = isAgent ? "agentSwap" : "swap";
+    // Guarded pool first; vaults from the V1 factory only allow the plain one. None allowed → the preflight says PoolNotAllowed.
+    const candidates = poolCandidates(tIn, tOut);
+    const vr = vaultReader(client, ctx.vault);
+    let pool = candidates[0]!;
+    for (const c of candidates) if (await vr.poolAllowed(c.key, isAgent)) { pool = c; break; }
     const deadline = await deadlineOf(ctx, fn);
     // Simulating a staff swap now only checks caps, pool and budget: the price is re-checked at execution (slippage + oracle floor).
     await preflight(client, ctx.gov, ctx.vault, fn, [key, pool.key, pool.zeroForOne, amountIn, deadline]);
 
     const args = { requestKey: key, key: lowerKey(pool.key), zeroForOne: pool.zeroForOne, amountIn, deadline };
-    const request = await record(ctx, p, { businessId: ctx.business.id, requestKey: key, fn, requester: p.address, token: tIn, amount: amountIn, deadline: new Date(Number(deadline) * 1000) }, { tokenOut: tOut, reason: i.reason, details: { pool: pool.name, by: p.kind } });
+    const request = await record(ctx, p, { businessId: ctx.business.id, requestKey: key, fn, requester: p.address, token: tIn, amount: amountIn, deadline: new Date(Number(deadline) * 1000) }, { tokenOut: tOut, reason: i.reason, details: { pool: pool.name, guarded: pool.guarded, by: p.kind } });
     await deps.enqueue({ requestId: request.id, intent: isAgent ? { kind: "one_sig", gov: ctx.gov, signer: p.signer_ref, fn, args } : { kind: "request", gov: ctx.gov, signer: p.signer_ref, fn, args } });
     const human = `${fromUnits(tIn, amountIn)} ${tIn} → ${tOut}`;
     return { request, fn, next: isAgent ? `swapping ${human}` : `${human} needs one approver` };

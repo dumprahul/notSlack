@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { encodeErrorResult, type Hex } from "viem";
-import { BusinessTreasuryAbi, POOLS, TOKENS } from "@notslack/blox";
-import { pickPayFn, pickPool, toUnits, tokenSymbol, fromUnits, revertData, Rejected, reasonText } from "../src/index.ts";
+import { BusinessTreasuryAbi, NOTSLACK, PLAIN_POOLS, POOLS, TOKENS } from "@notslack/blox";
+import { pickPayFn, pickPool, poolCandidates, toUnits, tokenSymbol, fromUnits, revertData, Rejected, reasonText } from "../src/index.ts";
 
 test("staff: pay up to fastCap, payLarge above; agents always agentPay", () => {
   const cap = 500_000_000n;
@@ -23,6 +23,16 @@ test("pool picking finds the seeded pool and the direction", () => {
   assert.equal(c.name, "USDC_OpenUSD");
   assert.equal(c.zeroForOne, BigInt(TOKENS.OpenUSD) < BigInt(TOKENS.USDC));
   assert.throws(() => pickPool("USDC", "USDC"), (e: Rejected) => e.code === "SameToken");
+});
+
+test("guarded pool first, plain pool as the fallback for V1 vaults", () => {
+  const [g, plain] = poolCandidates("ETH", "USDC");
+  assert.equal(g!.guarded, true);
+  assert.equal(g!.key.hooks, NOTSLACK.TreasuryGuardHook);
+  assert.equal(plain!.guarded, false);
+  assert.equal(plain!.key, PLAIN_POOLS.ETH_USDC);
+  assert.equal(pickPool("ETH", "USDC").key, POOLS.ETH_USDC);
+  assert.equal(poolCandidates("OpenUSD", "USDC").length, 2);
 });
 
 test("amounts parse per token decimals", () => {

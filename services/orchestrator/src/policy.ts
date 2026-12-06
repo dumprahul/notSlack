@@ -1,6 +1,6 @@
 // Pure routing rules (spec §10): which vault function a request becomes, which pool a swap uses,
 // how long a request stays valid. No I/O here so every rule is unit-tested.
-import { PATH, POOLS, TOKENS, VAULT_FNS, type PoolKey, type TokenSymbol } from "@notslack/blox";
+import { PATH, PLAIN_POOLS, POOLS, TOKENS, VAULT_FNS, type PoolKey, type TokenSymbol } from "@notslack/blox";
 import { Rejected } from "./errors.ts";
 
 export type ActorKind = "member" | "agent";
@@ -12,16 +12,34 @@ export function pickPayFn(actor: ActorKind, amount: bigint, fastCap: bigint): Pa
   return amount > fastCap ? "payLarge" : "pay";
 }
 
-/** The seeded pool for a pair, and the swap direction. */
-export function pickPool(tokenIn: TokenSymbol, tokenOut: TokenSymbol): { name: keyof typeof POOLS; key: PoolKey; zeroForOne: boolean } {
+export interface PoolChoice {
+  name: keyof typeof POOLS;
+  key: PoolKey;
+  zeroForOne: boolean;
+  /** true = TreasuryGuardHook pool. */
+  guarded: boolean;
+}
+
+/**
+ * Pools for a pair, best first: the TreasuryGuardHook pool, then the plain pool (vaults from the V1 factory
+ * only allow plain pools). The orchestrator uses the first one the vault allows.
+ */
+export function poolCandidates(tokenIn: TokenSymbol, tokenOut: TokenSymbol): PoolChoice[] {
   if (tokenIn === tokenOut) throw new Rejected("SameToken", "swap needs two different tokens");
   const a = TOKENS[tokenIn].toLowerCase(), b = TOKENS[tokenOut].toLowerCase();
-  for (const [name, key] of Object.entries(POOLS) as [keyof typeof POOLS, PoolKey][]) {
-    const c0 = key.currency0.toLowerCase(), c1 = key.currency1.toLowerCase();
-    if ((c0 === a && c1 === b) || (c0 === b && c1 === a)) return { name, key, zeroForOne: c0 === a };
+  const out: PoolChoice[] = [];
+  for (const [set, guarded] of [[POOLS, true], [PLAIN_POOLS, false]] as const) {
+    for (const [name, key] of Object.entries(set) as [keyof typeof POOLS, PoolKey][]) {
+      const c0 = key.currency0.toLowerCase(), c1 = key.currency1.toLowerCase();
+      if ((c0 === a && c1 === b) || (c0 === b && c1 === a)) out.push({ name, key, zeroForOne: c0 === a, guarded });
+    }
   }
-  throw new Rejected("PoolNotAllowed", `no pool for ${tokenIn} → ${tokenOut}`);
+  if (!out.length) throw new Rejected("PoolNotAllowed", `no pool for ${tokenIn} → ${tokenOut}`);
+  return out;
 }
+
+/** The guarded pool for a pair (what new vaults use). */
+export const pickPool = (tokenIn: TokenSymbol, tokenOut: TokenSymbol): PoolChoice => poolCandidates(tokenIn, tokenOut)[0]!;
 
 /**
  * Vault deadline per function, in seconds from now. Signed-path requests wait for a human; one-sig ops

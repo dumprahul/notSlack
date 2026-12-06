@@ -31,6 +31,12 @@ export const REASON_TEXT: Record<string, string> = {
   Expired: "the request expired",
   BadSwapOutput: "the swap returned nothing",
   BelowOracleFloor: "the pool price is worse than the oracle floor",
+  // TreasuryGuardHook (enforced by the Uniswap pool itself)
+  PriceDeviation: "the pool price is too far from Chainlink right now (the guard hook refused the trade)",
+  SwapTooLarge: "above the guard hook's per-swap USD ceiling",
+  AgentCooldown: "the agent swapped less than a minute ago (guard hook cooldown)",
+  SwapperNotAllowed: "only notSlack's adapter can trade in this pool",
+  HooksNotAllowed: "this pool's hook is not the approved guard hook",
   OutOfGasOrEmptyRevert: "ran out of gas",
 };
 export const reasonText = (code: string) => REASON_TEXT[code] ?? code;
